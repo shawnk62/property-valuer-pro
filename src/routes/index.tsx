@@ -105,6 +105,9 @@ function InspectionsIndex() {
               <Button variant="ghost" size="sm" asChild>
                 <Link to="/reports">Reports</Link>
               </Button>
+              <Button variant="ghost" size="sm" asChild>
+                <Link to="/feasibility">Feasibility</Link>
+              </Button>
               <Button
                 variant="ghost"
                 size="sm"

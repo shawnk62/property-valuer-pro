@@ -11,11 +11,13 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ReportsRouteImport } from './routes/reports'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as FeasibilityIndexRouteImport } from './routes/feasibility.index'
+import { Route as FeasibilityIdRouteImport } from './routes/feasibility.$id'
 import { Route as InspectIdRouteImport } from './routes/inspect.$id'
-import { Route as InspectIdReviewRouteImport } from './routes/inspect.$id_.review'
 import { Route as ReportInspectionIdRouteImport } from './routes/report.$inspectionId'
+import { Route as InspectIdReviewRouteImport } from './routes/inspect.$id_.review'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -27,14 +29,24 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReportsRoute = ReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ReportsRoute = ReportsRouteImport.update({
-  id: '/reports',
-  path: '/reports',
+const FeasibilityIndexRoute = FeasibilityIndexRouteImport.update({
+  id: '/feasibility/',
+  path: '/feasibility/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FeasibilityIdRoute = FeasibilityIdRouteImport.update({
+  id: '/feasibility/$id',
+  path: '/feasibility/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InspectIdRoute = InspectIdRouteImport.update({
@@ -42,83 +54,97 @@ const InspectIdRoute = InspectIdRouteImport.update({
   path: '/inspect/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
-const InspectIdReviewRoute = InspectIdReviewRouteImport.update({
-  id: '/inspect/$id_/review',
-  path: '/inspect/$id/review',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ReportInspectionIdRoute = ReportInspectionIdRouteImport.update({
   id: '/report/$inspectionId',
   path: '/report/$inspectionId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InspectIdReviewRoute = InspectIdReviewRouteImport.update({
+  id: '/inspect/$id_/review',
+  path: '/inspect/$id/review',
   getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRoute
   '/reports': typeof ReportsRoute
+  '/settings': typeof SettingsRoute
+  '/feasibility/$id': typeof FeasibilityIdRoute
   '/inspect/$id': typeof InspectIdRoute
-  '/inspect/$id/review': typeof InspectIdReviewRoute
   '/report/$inspectionId': typeof ReportInspectionIdRoute
+  '/feasibility/': typeof FeasibilityIndexRoute
+  '/inspect/$id/review': typeof InspectIdReviewRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRoute
   '/reports': typeof ReportsRoute
+  '/settings': typeof SettingsRoute
+  '/feasibility/$id': typeof FeasibilityIdRoute
   '/inspect/$id': typeof InspectIdRoute
-  '/inspect/$id/review': typeof InspectIdReviewRoute
   '/report/$inspectionId': typeof ReportInspectionIdRoute
+  '/feasibility': typeof FeasibilityIndexRoute
+  '/inspect/$id/review': typeof InspectIdReviewRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRoute
   '/reports': typeof ReportsRoute
+  '/settings': typeof SettingsRoute
+  '/feasibility/$id': typeof FeasibilityIdRoute
   '/inspect/$id': typeof InspectIdRoute
-  '/inspect/$id_/review': typeof InspectIdReviewRoute
   '/report/$inspectionId': typeof ReportInspectionIdRoute
+  '/feasibility/': typeof FeasibilityIndexRoute
+  '/inspect/$id_/review': typeof InspectIdReviewRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/login'
-    | '/settings'
     | '/reports'
+    | '/settings'
+    | '/feasibility/$id'
     | '/inspect/$id'
-    | '/inspect/$id/review'
     | '/report/$inspectionId'
+    | '/feasibility/'
+    | '/inspect/$id/review'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/login'
-    | '/settings'
     | '/reports'
+    | '/settings'
+    | '/feasibility/$id'
     | '/inspect/$id'
-    | '/inspect/$id/review'
     | '/report/$inspectionId'
+    | '/feasibility'
+    | '/inspect/$id/review'
   id:
     | '__root__'
     | '/'
     | '/login'
-    | '/settings'
     | '/reports'
+    | '/settings'
+    | '/feasibility/$id'
     | '/inspect/$id'
-    | '/inspect/$id_/review'
     | '/report/$inspectionId'
+    | '/feasibility/'
+    | '/inspect/$id_/review'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
-  SettingsRoute: typeof SettingsRoute
   ReportsRoute: typeof ReportsRoute
+  SettingsRoute: typeof SettingsRoute
+  FeasibilityIdRoute: typeof FeasibilityIdRoute
   InspectIdRoute: typeof InspectIdRoute
-  InspectIdReviewRoute: typeof InspectIdReviewRoute
   ReportInspectionIdRoute: typeof ReportInspectionIdRoute
+  FeasibilityIndexRoute: typeof FeasibilityIndexRoute
+  InspectIdReviewRoute: typeof InspectIdReviewRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -137,6 +163,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reports': {
+      id: '/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof ReportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -144,11 +177,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/reports': {
-      id: '/reports'
-      path: '/reports'
-      fullPath: '/reports'
-      preLoaderRoute: typeof ReportsRouteImport
+    '/feasibility/': {
+      id: '/feasibility/'
+      path: '/feasibility'
+      fullPath: '/feasibility/'
+      preLoaderRoute: typeof FeasibilityIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/feasibility/$id': {
+      id: '/feasibility/$id'
+      path: '/feasibility/$id'
+      fullPath: '/feasibility/$id'
+      preLoaderRoute: typeof FeasibilityIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/inspect/$id': {
@@ -158,18 +198,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InspectIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/inspect/$id_/review': {
-      id: '/inspect/$id_/review'
-      path: '/inspect/$id/review'
-      fullPath: '/inspect/$id/review'
-      preLoaderRoute: typeof InspectIdReviewRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/report/$inspectionId': {
       id: '/report/$inspectionId'
       path: '/report/$inspectionId'
       fullPath: '/report/$inspectionId'
       preLoaderRoute: typeof ReportInspectionIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inspect/$id_/review': {
+      id: '/inspect/$id_/review'
+      path: '/inspect/$id/review'
+      fullPath: '/inspect/$id/review'
+      preLoaderRoute: typeof InspectIdReviewRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -178,11 +218,13 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
-  SettingsRoute: SettingsRoute,
   ReportsRoute: ReportsRoute,
+  SettingsRoute: SettingsRoute,
+  FeasibilityIdRoute: FeasibilityIdRoute,
   InspectIdRoute: InspectIdRoute,
-  InspectIdReviewRoute: InspectIdReviewRoute,
   ReportInspectionIdRoute: ReportInspectionIdRoute,
+  FeasibilityIndexRoute: FeasibilityIndexRoute,
+  InspectIdReviewRoute: InspectIdReviewRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
