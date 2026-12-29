@@ -8,6 +8,8 @@ import { toast } from "sonner";
 import type { InspectionValues } from "@/lib/report/types";
 import { attachComparablePhoto } from "@/lib/report/attachComparablePhoto";
 import { formatPropertyType } from "@/lib/report/schema";
+import { isCommercialType, isIndustrialType } from "@/lib/inspection/visibility";
+import { isImprovedCommercialOrIndustrial } from "@/lib/report/areaBasis";
 import { PausedTextarea } from "./PausedTextarea";
 
 export interface SheetPhoto {
@@ -27,6 +29,12 @@ export interface ComparableSheetData {
   buildingArea?: string;
   /** Formatted net rent rate for lease sheets, e.g. $232/m². */
   rentPerM2?: string;
+  /** Canonical single-source indicated yield for sale sheets, e.g. 6.50%. */
+  indicatedYield?: string;
+  /** Stored net rent used to calculate the indicated yield, e.g. "$130,000 p.a.". */
+  netRentUsed?: string;
+  /** Optional short note when the indicated yield is a manual override. */
+  yieldOverrideNote?: string;
   photoUrl?: string;
   extraPhotos?: SheetPhoto[];
   includeSheet?: boolean;
@@ -41,10 +49,11 @@ export interface ComparableSheetData {
 
 function landPricePerM2(price: string | undefined, area: string | undefined): string {
   const p = Number(String(price ?? "").replace(/[^0-9.-]/g, ""));
-  let a = Number(String(area ?? "").replace(/[^0-9.-]/g, ""));
-  if (/ha|hectare/i.test(String(area ?? ""))) a *= 10000;
+  const a = Number(String(area ?? "").replace(/[^0-9.-]/g, ""));
   if (!Number.isFinite(p) || !Number.isFinite(a) || a <= 0) return "—";
-  return (p / a).toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }) + "/m²";
+  // Land recorded in hectares is rated per hectare.
+  const perHa = /\bha\b|hectare/i.test(String(area ?? ""));
+  return (p / a).toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }) + (perHa ? "/ha" : "/m²");
 }
 
 interface Props {
@@ -242,6 +251,10 @@ function ExtraPhotoTile({
 
 export function ComparableSheet({ data, values, onChange, printMode = false, inspectionId }: Props) {
   const extras = data.extraPhotos ?? [];
+  // Residential sheets describe the building area as living area; commercial / industrial as building.
+  const buildingAreaWord = isCommercialType(values) || isIndustrialType(values) ? "building" : "living area";
+  // Indicated yield prints only for improved commercial / industrial property.
+  const showYield = Boolean(data.indicatedYield) && isImprovedCommercialOrIndustrial(values);
   const extrasRef = useRef(extras);
   extrasRef.current = extras;
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
@@ -354,7 +367,7 @@ export function ComparableSheet({ data, values, onChange, printMode = false, ins
             <div><span className="font-medium">Area:</span> {data.landArea || "—"}</div>
             <div><span className="font-medium">Price:</span> {data.price || "—"}</div>
             <div><span className="font-medium">Date:</span> {data.date || "—"}</div>
-            <div><span className="font-medium">Price/m²:</span> {landPricePerM2(data.price, data.landArea)}</div>
+            <div><span className="font-medium">{/\bha\b|hectare/i.test(data.landArea ?? "") ? "Price/ha:" : "Price/m²:"}</span> {landPricePerM2(data.price, data.landArea)}</div>
             <div><span className="font-medium">Distance from subject:</span> {data.proximity || "—"}</div>
           </>
         ) : (
@@ -363,7 +376,14 @@ export function ComparableSheet({ data, values, onChange, printMode = false, ins
             <div><span className="font-medium">Distance from subject:</span> {data.proximity || "—"}</div>
             <div><span className="font-medium">Price:</span> {data.price || "—"}</div>
             <div><span className="font-medium">Date:</span> {data.date || "—"}</div>
-            <div className="col-span-2"><span className="font-medium">Area:</span> {data.landArea || "—"} land{data.buildingArea ? ` and ${data.buildingArea} building` : ""}</div>
+            <div className={showYield ? undefined : "col-span-2"}><span className="font-medium">Area:</span> {data.landArea || "—"} land{data.buildingArea ? ` and ${data.buildingArea} ${buildingAreaWord}` : ""}</div>
+            {showYield ? (
+              <div>
+                <span className="font-medium">Indicated yield:</span> {data.indicatedYield}
+                {data.netRentUsed ? <span className="text-slate-600"> (on net rent {data.netRentUsed})</span> : null}
+                {data.yieldOverrideNote ? <span className="text-slate-500"> — {data.yieldOverrideNote}</span> : null}
+              </div>
+            ) : null}
           </>
         )}
       </div>

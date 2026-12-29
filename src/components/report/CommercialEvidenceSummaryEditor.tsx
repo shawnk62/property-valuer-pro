@@ -1,4 +1,5 @@
 import { PausedInput, PausedTextarea } from "./PausedTextarea";
+import { findLinkedLeaseForSale, resolveSaleYield, syncSaleYieldPatch } from "@/lib/report/reportGenerators";
 import {
   buildLeaseSummaryRow,
   buildSaleSummaryRow,
@@ -92,6 +93,7 @@ export function CommercialEvidenceSummaryEditor({
   meta,
   pools,
   onSalePatch,
+  onSaleYieldPatch,
   onLeasePatch,
 }: {
   kind: EvidenceSummaryKind;
@@ -101,6 +103,7 @@ export function CommercialEvidenceSummaryEditor({
   meta: ReportMeta;
   pools: SheetPools;
   onSalePatch?: (id: string, summaryOverrides: EvidenceSummaryOverrides) => void;
+  onSaleYieldPatch?: (id: string, patch: Partial<ComparableSale>) => void;
   onLeasePatch?: (id: string, summaryOverrides: EvidenceSummaryOverrides) => void;
 }) {
   const records =
@@ -108,10 +111,12 @@ export function CommercialEvidenceSummaryEditor({
       ? salesOnReport(sales).map((sale, idx) => ({
           row: buildSaleSummaryRow(sale, idx + 1, meta, pools),
           overrides: sale.summaryOverrides,
+          sale,
         }))
       : printedLeases(leases).map((lease, idx) => ({
           row: buildLeaseSummaryRow(lease, idx + 1, values, meta, pools),
           overrides: lease.summaryOverrides,
+          sale: undefined as ComparableSale | undefined,
         }));
   if (records.length === 0) return null;
 
@@ -136,7 +141,7 @@ export function CommercialEvidenceSummaryEditor({
       </div>
       <div className="overflow-x-auto">
         <div className="sales-evidence-list min-w-[52rem] space-y-3">
-          {records.map(({ row, overrides }) => (
+          {records.map(({ row, overrides, sale }) => (
             <table
               key={row.id}
               className="sales-evidence-item sales-evidence-ci w-full border-collapse text-[0.8125rem]"
@@ -164,15 +169,67 @@ export function CommercialEvidenceSummaryEditor({
                     {row.number}
                   </td>
                   <td className="border border-slate-300 px-2 py-1.5 align-top">{row.address || "—"}</td>
-                  {(kind === "leases" ? LEASE_EDIT_KEYS : SALE_EDIT_KEYS).map((key) => (
-                    <td key={key} className="border border-slate-300 px-1 py-1 align-top">
-                      <PausedInput
-                        className={INPUT_CLASS}
-                        value={fieldValue(row, key)}
-                        onCommit={(value) => commit(row.id, overrides, key, value)}
-                      />
-                    </td>
-                  ))}
+                  {(kind === "leases" ? LEASE_EDIT_KEYS : SALE_EDIT_KEYS).map((key) => {
+                    if (kind === "sales" && key === "indicatedYield" && sale) {
+                      const linked = findLinkedLeaseForSale(sale, pools.leases);
+                      const resolved = resolveSaleYield(sale, linked);
+                      return (
+                        <td key={key} className="border border-slate-300 px-1 py-1 align-top">
+                          <div className="space-y-1">
+                            <PausedInput
+                              className={`${INPUT_CLASS} ${resolved.isManualOverride ? "border-amber-400 bg-amber-50/60" : ""}`}
+                              value={resolved.value}
+                              onCommit={(value) => {
+                                if (!onSaleYieldPatch) return;
+                                const trimmed = value.trim();
+                                if (!trimmed) {
+                                  onSaleYieldPatch(sale.id, syncSaleYieldPatch(sale, { saleYieldManual: false, saleYieldOverrideNote: "" }, linked));
+                                } else {
+                                  onSaleYieldPatch(sale.id, { saleYield: trimmed.replace(/%$/, ""), saleYieldManual: true });
+                                }
+                              }}
+                            />
+                            {resolved.isManualOverride ? (
+                              <div className="space-y-0.5">
+                                <div className="flex items-center justify-between gap-1 text-[0.6rem]">
+                                  <span className="font-medium text-amber-700">Override</span>
+                                  {onSaleYieldPatch ? (
+                                    <button
+                                      type="button"
+                                      className="text-slate-500 underline hover:text-slate-800"
+                                      onClick={() => onSaleYieldPatch(sale.id, syncSaleYieldPatch(sale, { saleYieldManual: false, saleYieldOverrideNote: "" }, linked))}
+                                    >
+                                      Reset
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <PausedInput
+                                  className={`w-full min-w-0 rounded border px-1 py-0.5 text-[0.65rem] ${resolved.missingOverrideNote ? "border-amber-500 bg-amber-50" : "border-slate-300 bg-white"}`}
+                                  value={sale.saleYieldOverrideNote ?? ""}
+                                  placeholder="Short override note (required)"
+                                  onCommit={(note) => onSaleYieldPatch?.(sale.id, { saleYieldOverrideNote: note })}
+                                />
+                                {resolved.missingOverrideNote ? (
+                                  <span className="block text-[0.6rem] font-medium text-amber-800">
+                                    Note required before printing or exporting
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        </td>
+                      );
+                    }
+                    return (
+                      <td key={key} className="border border-slate-300 px-1 py-1 align-top">
+                        <PausedInput
+                          className={INPUT_CLASS}
+                          value={fieldValue(row, key)}
+                          onCommit={(value) => commit(row.id, overrides, key, value)}
+                        />
+                      </td>
+                    );
+                  })}
                   {kind === "leases" ? (
                     <>
                       <td className="border border-slate-300 px-1 py-1 align-top">

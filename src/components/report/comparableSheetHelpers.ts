@@ -9,6 +9,7 @@
  * `!== undefined` so an explicit empty value does not snap back to the source.
  */
 import type { ComparableSale, ReportMeta } from "@/lib/report/types";
+import { findLinkedLeaseForSale, resolveSaleYield } from "@/lib/report/reportGenerators";
 import type { ComparableSheetData, SheetPhoto } from "./ComparableSheet";
 
 export type LeaseSheetRecord = NonNullable<ReportMeta["ciLeaseComps"]>[number];
@@ -352,7 +353,15 @@ export function effectiveSaleSheet(
   pools: SheetPools,
 ): ComparableSheetData {
   const own = saleToSheet(sale, number);
-  return withSheetPrefill(own, findExistingSheet({ id: sale.id, address: sale.address }, "sale", pools));
+  const linkedLease = findLinkedLeaseForSale(sale, pools.leases);
+  const resolved = resolveSaleYield(sale, linkedLease);
+  const withYield: ComparableSheetData = {
+    ...own,
+    ...(resolved.valueWithBasis ? { indicatedYield: resolved.valueWithBasis } : {}),
+    ...(resolved.netIncomeDisplay ? { netRentUsed: resolved.netIncomeDisplay } : {}),
+    ...(resolved.isManualOverride && resolved.overrideNote ? { yieldOverrideNote: resolved.overrideNote } : {}),
+  };
+  return withSheetPrefill(withYield, findExistingSheet({ id: sale.id, address: sale.address }, "sale", pools));
 }
 
 export function effectiveLeaseSheet(

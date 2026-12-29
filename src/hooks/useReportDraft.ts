@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inspectionStore, type ReportExtras } from "@/lib/inspection/storage";
 import { applyRelativityToSales } from "@/lib/report/salesRelativity";
+import { syncSalesYields } from "@/lib/report/reportGenerators";
+import { isAppliedSignature } from "@/components/SignaturePad";
 import type {
   ComparableSale,
   FieldValue,
@@ -23,12 +25,10 @@ const narrativeBackupKey = (id: string) => `report-narrative-backup:${id}`;
 function rememberNarrative(inspectionId: string, narrative: ReportNarrative) {
   if (typeof window === "undefined") return;
   try {
-    const raw = window.localStorage.getItem(narrativeBackupKey(inspectionId));
-    const prior = raw ? (JSON.parse(raw) as Partial<ReportNarrative>) : {};
-    const next = { ...prior };
+    const next: Partial<ReportNarrative> = {};
     (Object.keys(narrative) as (keyof ReportNarrative)[]).forEach((key) => {
       const value = narrative[key];
-      if (typeof value === "string" && value.trim()) next[key] = value;
+      if (typeof value === "string") next[key] = value;
     });
     window.localStorage.setItem(narrativeBackupKey(inspectionId), JSON.stringify(next));
   } catch {
@@ -95,6 +95,10 @@ function emptyNarrative(): ReportNarrative {
     dcfApproach: "",
     costApproach: "",
     references: "",
+    titleSearchNarrative: "",
+    encumbrancesSummary: "",
+    zoningPurpose: "",
+    titleNotices: "",
   };
 }
 
@@ -166,6 +170,12 @@ function normalizeNarrative(raw: Partial<ReportNarrative> | null | undefined): R
     dcfApproach: typeof raw.dcfApproach === "string" ? raw.dcfApproach : "",
     costApproach: typeof raw.costApproach === "string" ? raw.costApproach : "",
     references: typeof raw.references === "string" ? raw.references : "",
+    titleSearchNarrative:
+      typeof raw.titleSearchNarrative === "string" ? raw.titleSearchNarrative : "",
+    encumbrancesSummary:
+      typeof raw.encumbrancesSummary === "string" ? raw.encumbrancesSummary : "",
+    zoningPurpose: typeof raw.zoningPurpose === "string" ? raw.zoningPurpose : "",
+    titleNotices: typeof raw.titleNotices === "string" ? raw.titleNotices : "",
   };
 }
 
@@ -410,6 +420,7 @@ export function useReportDraft(
   const [dirty, setDirty] = useState(false);
   const hydrated = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingInitialSyncRef = useRef<ReportDraft | null>(null);
   const draftRef = useRef(draft);
   // Do not assign draftRef.current = draft here. A render can still hold the
   // previous state and would wipe a comment just written to the ref. Setters
@@ -534,12 +545,20 @@ export function useReportDraft(
           }
         }
 
+        const primarySigned = isAppliedSignature(nextValues["sign_sig"]);
+        const coValuers = (reportMeta.valuers ?? []).filter((row) => row.include !== false && (row.name || row.signature));
+        const reportSigned = primarySigned && (coValuers.length === 0 || coValuers.every((row) => isAppliedSignature(row.signature)));
+        const syncedOnLoad =
+          !readOnly && !reportSigned
+            ? syncSalesYields(sales, reportMeta.ciLeaseComps, { preserveLegacyManual: true })
+            : { sales, changed: false };
+
         const next: ReportDraft = {
           ...base,
           values: nextValues,
           narrative,
           photos,
-          sales,
+          sales: syncedOnLoad.sales,
           reportMeta: {
             ...reportMeta,
             valuerName: reportMeta.valuerName || profile.displayName || "",
@@ -555,6 +574,9 @@ export function useReportDraft(
         setLoaded(true);
         hydrated.current = true;
         setDirty(false);
+        if (syncedOnLoad.changed) {
+          pendingInitialSyncRef.current = hydratedDraft;
+        }
       } catch (err: unknown) {
         if (cancelled) return;
         setLoadError(err instanceof Error ? err.message : "Failed to load inspection");
@@ -568,6 +590,7 @@ export function useReportDraft(
   }, [inspectionId]);
 
   const persistCloud = useCallback(async (d: ReportDraft) => {
+    if (!d || !d.inspectionId) return;
     writeLocalCache(d);
     rememberNarrative(d.inspectionId, d.narrative);
     if (readOnly || !hydrated.current) {
@@ -575,27 +598,7 @@ export function useReportDraft(
       return;
     }
     try {
-      const existing = await inspectionStore.getReportExtras(d.inspectionId);
-      const stored = normalizeNarrative(existing?.narrative as ReportNarrative | undefined);
-      const narrative = { ...d.narrative };
-      (Object.keys(narrative) as (keyof ReportNarrative)[]).forEach((key) => {
-        if (!narrative[key]?.trim() && stored[key]?.trim()) narrative[key] = stored[key];
-      });
-      const payload = toCloudExtras({ ...d, narrative });
-      const storedSales = Array.isArray(existing?.sales) ? existing.sales : [];
-      if (payload.sales.length === 0 && storedSales.length > 0) payload.sales = storedSales;
-      const storedPhotos = Array.isArray(existing?.photos) ? existing.photos : [];
-      if (payload.photos.length === 0 && storedPhotos.length > 0) payload.photos = storedPhotos;
-      const storedMeta = (existing?.reportMeta ?? {}) as ReportMeta;
-      const meta = { ...payload.reportMeta };
-      (["valueAmount", "valueDate", "inspectionDate", "valuerName", "firmName"] as const).forEach((key) => {
-        if (!String(meta[key] ?? "").trim() && String(storedMeta[key] ?? "").trim()) meta[key] = storedMeta[key];
-      });
-      if (!meta.manualNarrative && storedMeta.manualNarrative) meta.manualNarrative = storedMeta.manualNarrative;
-      if ((!meta.reportReferences || meta.reportReferences.length === 0) && storedMeta.reportReferences?.length) {
-        meta.reportReferences = storedMeta.reportReferences;
-      }
-      payload.reportMeta = meta;
+      const payload = toCloudExtras(d);
       await inspectionStore.saveReportExtras(d.inspectionId, payload);
       setSavedAt(new Date().toLocaleTimeString("en-AU", { hour12: false }));
       setDirty(false);
@@ -617,6 +620,13 @@ export function useReportDraft(
     },
     [persistCloud],
   );
+
+  useEffect(() => {
+    if (!loaded || !pendingInitialSyncRef.current) return;
+    const toSave = pendingInitialSyncRef.current;
+    pendingInitialSyncRef.current = null;
+    scheduleCloudSave(toSave);
+  }, [loaded, scheduleCloudSave]);
 
   // iPad / hotspot: flush when backgrounded or when connectivity returns
   useEffect(() => {
@@ -744,10 +754,13 @@ export function useReportDraft(
     (patch: Partial<ReportMeta>) => {
       const prev = draftRef.current;
       const reportMeta = { ...prev.reportMeta, ...patch };
-      const sales =
+      let sales =
         patch.valueAmount !== undefined
           ? applyRelativityToSales(prev.sales, reportMeta.valueAmount)
           : prev.sales;
+      if (patch.ciLeaseComps !== undefined) {
+        sales = syncSalesYields(sales, reportMeta.ciLeaseComps).sales;
+      }
       const next = { ...prev, reportMeta, sales };
       draftRef.current = next;
       setDraft(next);
@@ -785,7 +798,8 @@ export function useReportDraft(
   const setSales = useCallback(
     (nextSales: ComparableSale[]) => {
       const prev = draftRef.current;
-      const sales = applyRelativityToSales(nextSales, prev.reportMeta.valueAmount);
+      const withRelativity = applyRelativityToSales(nextSales, prev.reportMeta.valueAmount);
+      const sales = syncSalesYields(withRelativity, prev.reportMeta.ciLeaseComps).sales;
       const updated = { ...prev, sales };
       draftRef.current = updated;
       setDraft(updated);

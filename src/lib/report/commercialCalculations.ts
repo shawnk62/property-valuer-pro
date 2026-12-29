@@ -88,11 +88,13 @@ export function incomeStatement(values: InspectionValues, meta: ReportMeta): Inc
   const capex = num(meta.ciCapex);
   const rentDiff = num(meta.ciRentDifferencePv);
   const nonCore = num(meta.ciNonCoreIncomePv);
-  const belowLine = [capex, rentDiff, nonCore].reduce<number | null>(
-    (a, b) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0)),
-    null,
-  );
-  const unrounded = afterLetting != null && belowLine != null ? afterLetting - belowLine : afterLetting;
+  // Capex is deducted; rentDifferencePv is signed (positive = over-rented gain, negative = under-rented loss);
+  // nonCoreIncomePv is an addition to value.
+  const hasBelowLine = capex != null || rentDiff != null || nonCore != null;
+  const netBelowLine = hasBelowLine
+    ? -(capex != null ? Math.abs(capex) : 0) + (rentDiff ?? 0) + (nonCore ?? 0)
+    : null;
+  const unrounded = afterLetting != null && netBelowLine != null ? afterLetting + netBelowLine : afterLetting;
   const roundTo = num(meta.ciAdoptRoundTo);
   const adopted = unrounded != null && roundTo != null && roundTo > 0
     ? Math.round(unrounded / roundTo) * roundTo
@@ -276,7 +278,16 @@ export function marketCalculationSentence(meta: ReportMeta, values: InspectionVa
 }
 
 export const INCOME_BOILERPLATE =
-  "A net market rent of ${{rent}} per square metre has been adopted. Applied to the subject building area of {{area}} m², this produces a net market rent of ${{netRent}}. Capitalised at {{capRate}}%, this indicates ${{capitalised}}. After allowing ${{adjustment}} for the passing rent being below market over the remaining term, the income approach indicates ${{adopted}}, rounded to the nearest ${{rounding}}.";
+  "A net market rent of ${{rent}} per square metre has been adopted. Applied to the subject building area of {{area}} m², this produces a net market rent of ${{netRent}}. Capitalised at {{capRate}}%, this indicates ${{capitalised}}. After deducting ${{adjustment}} for the passing rent being below market over the remaining term, the income approach indicates ${{adopted}}, rounded to the nearest ${{rounding}}.";
+
+export const INCOME_BOILERPLATE_ABOVE_MARKET =
+  "A net market rent of ${{rent}} per square metre has been adopted. Applied to the subject building area of {{area}} m², this produces a net market rent of ${{netRent}}. Capitalised at {{capRate}}%, this indicates ${{capitalised}}. After adding ${{adjustment}} for the passing rent being above market over the remaining term, the income approach indicates ${{adopted}}, rounded to the nearest ${{rounding}}.";
+
+export const INCOME_BOILERPLATE_AT_MARKET =
+  "A net market rent of ${{rent}} per square metre has been adopted. Applied to the subject building area of {{area}} m², this produces a net market rent of ${{netRent}}. Capitalised at {{capRate}}%, this indicates ${{capitalised}}. With passing rent aligned with market rent, no lease reversion adjustment is required, and the income approach indicates ${{adopted}}, rounded to the nearest ${{rounding}}.";
+
+export const INCOME_BOILERPLATE_VACANT =
+  "A net market rent of ${{rent}} per square metre has been adopted. Applied to the subject building area of {{area}} m², this produces a net market rent of ${{netRent}}. Capitalised at {{capRate}}%, this indicates ${{capitalised}}. As the property is vacant at the date of valuation, no passing-lease reversion adjustment applies, and the income approach indicates ${{adopted}}, rounded to the nearest ${{rounding}}.";
 
 export const COST_BOILERPLATE =
   "The land value of ${{land}} and the depreciated replacement cost of the improvements of ${{improvements}} total ${{unrounded}}. For practical purposes, and rounding to the nearest ${{rounding}}, a value of ${{adopted}} is adopted for the cost approach.";
@@ -287,7 +298,9 @@ export const FINAL_LEASED =
 export const FINAL_VACANT =
   "The market approach indicates ${{market}}. The cost approach indicates ${{cost}}. The property is vacant at the date of valuation, and primary weight has been given to the market approach. A value of ${{adopted}} is adopted as at {{date}}{{reason}}.";
 
-function costLine(line: { area?: string; rate?: string; depreciation?: string; nominal?: string }): number | null {
+function costLine(line: { area?: string; rate?: string; depreciation?: string; nominal?: string; overrideValue?: string }): number | null {
+  const override = num(line.overrideValue);
+  if (override != null) return override;
   const nominal = num(line.nominal);
   const area = num(line.area);
   const rate = num(line.rate);
@@ -345,13 +358,22 @@ export function incomeBoilerplate(meta: ReportMeta, values?: InspectionValues, t
     adjustment = annualDiff * (1 - Math.pow(1 + r, -Math.ceil(remaining))) / r;
   }
   const adopted = num(meta.incomeApproachValue) ?? num(meta.ciAdoptedValueOverride);
-  return fill((template ?? "").trim() || INCOME_BOILERPLATE, {
+  const leased = propertyIsLeased(meta);
+  const roundedAdj = adjustment != null ? Math.round(adjustment) : null;
+  const autoTemplate = !leased
+    ? INCOME_BOILERPLATE_VACANT
+    : annualDiff != null && annualDiff > 0 && roundedAdj != null && Math.abs(roundedAdj) > 0
+      ? INCOME_BOILERPLATE
+      : annualDiff != null && annualDiff < 0 && roundedAdj != null && Math.abs(roundedAdj) > 0
+        ? INCOME_BOILERPLATE_ABOVE_MARKET
+        : INCOME_BOILERPLATE_AT_MARKET;
+  return fill((template ?? "").trim() || autoTemplate, {
     rent: moneyOf(rate),
     area: area != null ? area.toLocaleString("en-AU") : "—",
     netRent: moneyOf(net != null ? Math.round(net) : null),
     capRate: meta.ciCapRate || "—",
     capitalised: moneyOf(capitalised != null ? Math.round(capitalised) : null),
-    adjustment: moneyOf(adjustment != null ? Math.round(adjustment) : null),
+    adjustment: moneyOf(roundedAdj != null ? Math.abs(roundedAdj) : null),
     adopted: moneyOf(adopted),
     rounding: moneyOf(num(meta.ciAdoptRoundTo) ?? 10000),
   });
@@ -376,7 +398,7 @@ export function finalValueReasonStarter(meta: ReportMeta): string {
     : weight === "equal"
       ? "because equal weight has been given to the market approach and the income approach, the final opinion of value is struck within the range, and is not any one of the indicated values"
       : "because the market approach received the most weight, the final opinion of value is closest to the value indicated by the market approach, but it is not that number, as simply adopting that number would ignore the other approaches";
-  return `The final opinion of value is based on a weighted consideration of all of the approaches. It does not pick a number from one approach and ignore the others. In this case, ${named}. Rather, the valuer relied upon his judgment and experience in deciding where within the range of values the final number should land.`;
+  return `The final opinion of value is based on a weighted consideration of all of the approaches. It does not pick a number from one approach and ignore the others. In this case, ${named}. Rather, the valuer relied upon professional judgment and experience in deciding where within the range of values the final number should land.`;
 }
 
 export function finalBoilerplate(meta: ReportMeta, values: InspectionValues, template?: string, reason?: string): string {

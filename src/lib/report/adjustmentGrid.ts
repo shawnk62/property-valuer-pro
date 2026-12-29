@@ -5,6 +5,7 @@
  * Shared across all report types; only report *output* differs by type.
  */
 import { isCommercialType, isMixedUseCommercial, isVacantLand } from "@/lib/inspection/visibility";
+import { areaBasisLabel } from "./areaBasis";
 import { parseMoney } from "./salesRelativity";
 import type { ComparableSale, InspectionValues, ReportMeta } from "./types";
 
@@ -157,7 +158,6 @@ export const COMMERCIAL_ADJUSTMENT_FEATURES: AdjustmentFeature[] = [
   { id: "clearHeight", label: "Clear height", subjectKeys: ["comm_clear_height"] },
   { id: "loading", label: "Loading / truck access", subjectKeys: ["comm_loading_config", "ind_bdouble"] },
   { id: "office", label: "Office component", subjectKeys: ["comm_office_split"] },
-  { id: "condition", label: "Condition / age", subjectKeys: ["overall_cond"] },
   { id: "hardstand", label: "Hardstand", subjectKeys: ["comm_hardstand"] },
   { id: "power", label: "Power capacity", subjectKeys: ["ind_power_kva"] },
   { id: "leaseStatus", label: "Lease status / WALE", subjectKeys: ["comm_occupancy", "comm_wale"] },
@@ -187,7 +187,10 @@ export function adjustmentFeaturesForProperty(
     return ADJUSTMENT_FEATURES.filter((f) => VACANT_FEATURE_IDS.has(f.id)).filter(hideSplitTerms);
   }
   if ((isCommercialType(values) || Boolean(String(values["prop_type_industrial"] ?? "").trim())) && !isMixedUseCommercial(values)) {
-    return COMMERCIAL_ADJUSTMENT_FEATURES;
+    const basis = areaBasisLabel(values);
+    return COMMERCIAL_ADJUSTMENT_FEATURES.map((f) =>
+      f.id === "grossLivingArea" ? { ...f, label: `Building area (${basis})` } : f,
+    );
   }
   return ADJUSTMENT_FEATURES.filter((f) => f.id !== "basement" && hideSplitTerms(f));
 }
@@ -539,7 +542,9 @@ export function comparableSiteRate(sale: ComparableSale): { area: string; rate: 
   if (!raw) return { area: "—", rate: "—" };
   const token = raw.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
   const n = token ? Number(token[1]) : null;
-  const hectares = /\bha\b|hectare/i.test(raw);
+  const statesUnit = /\bha\b|hectare|\bacre|m²|\bm2\b|\bsqm\b/i.test(raw);
+  const unitIsHa = sale.landUnit === "ha" && !statesUnit && !sale.adjustments?.site?.detail?.trim();
+  const hectares = /\bha\b|hectare/i.test(raw) || unitIsHa;
   const acres = /\bacre/i.test(raw);
   if (n == null || !Number.isFinite(n) || n <= 0 || price == null) {
     return { area: raw, rate: "—" };
@@ -548,7 +553,7 @@ export function comparableSiteRate(sale: ComparableSale): { area: string; rate: 
     const ha = hectares ? n : n * 0.40468564224;
     const perHa = price / ha;
     return {
-      area: raw,
+      area: unitIsHa ? `${raw} ha` : raw,
       rate: `${formatRate(perHa)}/ha`,
     };
   }

@@ -44,11 +44,23 @@ import {
 } from "@/lib/report/types";
 import { A4DocumentAnnex } from "@/components/report/A4DocumentAnnex";
 import { isVacantLand, isCommercialType, isIndustrialType } from "@/lib/inspection/visibility";
+import { isImprovedCommercialOrIndustrial } from "@/lib/report/areaBasis";
 import { hasWorkingFile, WorkingNotesAnnex } from "@/components/report/WorkingNotesAnnex";
 import { AdjustmentGridPrint } from "@/components/report/AdjustmentGridPrint";
 import { CommercialEvidenceSchedule } from "@/components/report/CommercialEvidenceSchedule";
-import { costApproachCalc, costBoilerplate, finalBoilerplate, incomeBoilerplate, marketApproachCalc, marketCalculationSentence } from "@/lib/report/commercialCalculations";
+import { costApproachCalc, costBoilerplate, finalBoilerplate, incomeBoilerplate, marketApproachCalc, marketCalculationSentence, propertyIsLeased } from "@/lib/report/commercialCalculations";
 import { LandEvidenceSchedule } from "@/components/report/LandEvidenceSchedule";
+import {
+  buildAdoptedMetricsRows,
+  buildPurposeAndReliance,
+  buildStandardAssumptions,
+  effectiveCapRateJustification,
+  effectiveLandValueConclusion,
+  effectiveTitleAssumption,
+  effectiveUsableSpace,
+  hasAdoptedMetricsContent,
+  nonBlankExecutiveKeyMetrics,
+} from "@/lib/report/reportGenerators";
 import { SalesEvidenceSchedule } from "@/components/report/SalesEvidenceSchedule";
 import {
   printAdjustmentGridEnabled,
@@ -154,7 +166,23 @@ function capPrintRows(meta: ReportMeta, values: InspectionValues): { label: stri
     const n = Math.ceil(remaining);
     rentPv = annualDiff * (1 - Math.pow(1 + r, -n)) / r;
   }
-  const afterAdjustment = capitalised != null ? capitalised + (rentPv != null ? -rentPv : 0) : null;
+  const monthsLoss = capNum(meta.ciLettingUpMonths);
+  const monthsIncentive = capNum(meta.ciIncentiveMonths);
+  const commissionPct = capNum(meta.ciAgentCommissionPct);
+  const rentLoss = gross != null && monthsLoss != null ? (gross / 12) * monthsLoss : null;
+  const incentives = net != null && monthsIncentive != null ? (net / 12) * monthsIncentive : null;
+  const commission = net != null && commissionPct != null ? net * (commissionPct / 100) : null;
+  const capex = capNum(meta.ciCapex);
+  const nonCore = capNum(meta.ciNonCoreIncomePv);
+  const afterAdjustment = capitalised != null
+    ? capitalised
+      + (rentPv != null ? -rentPv : 0)
+      - (rentLoss ?? 0)
+      - (incentives ?? 0)
+      - (commission ?? 0)
+      - (capex != null ? Math.abs(capex) : 0)
+      + (nonCore ?? 0)
+    : null;
   const roundTo = capNum(meta.ciAdoptRoundTo);
   const rounded = afterAdjustment != null && roundTo != null && roundTo > 0 ? Math.round(afterAdjustment / roundTo) * roundTo : afterAdjustment != null ? Math.round(afterAdjustment / 1000) * 1000 : null;
   const adopted = capNum(meta.ciAdoptedValueOverride) ?? rounded;
@@ -176,7 +204,7 @@ function capPrintRows(meta: ReportMeta, values: InspectionValues): { label: stri
   }
 
   if (rate != null && area != null) rows.push({ label: `Market rent (${capMoney(rate)}/m² × ${area.toLocaleString("en-AU")} m², ${basis})`, value: capMoney(rateTimesArea) });
-  if (gross != null) rows.push({ label: basis === "net" ? "Nett annual income" : "Gross annual income", value: capMoney(gross) });
+  if (gross != null && (basis === "gross" || outgoings > 0)) rows.push({ label: "Gross annual income", value: capMoney(gross) });
   if (outgoings) rows.push({ label: "Less outgoings", value: capMoney(outgoings) });
   if (net != null) rows.push({ label: "Net annual market rent", value: capMoney(net), strong: true });
   if (vacancy != null) rows.push({ label: `Less vacancy allowance (${vacancyPct}%)`, value: capMoney(vacancy) });
@@ -192,15 +220,12 @@ function capPrintRows(meta: ReportMeta, values: InspectionValues): { label: stri
     }
   }
 
-  const monthsLoss = capNum(meta.ciLettingUpMonths);
-  const monthsIncentive = capNum(meta.ciIncentiveMonths);
-  const commissionPct = capNum(meta.ciAgentCommissionPct);
-  if (gross != null && monthsLoss != null) rows.push({ label: `Less letting-up — rent loss (${monthsLoss} months)`, value: capMoney((gross / 12) * monthsLoss) });
-  if (net != null && monthsIncentive != null) rows.push({ label: `Less letting-up — incentives (${monthsIncentive} months)`, value: capMoney((net / 12) * monthsIncentive) });
-  if (net != null && commissionPct != null) rows.push({ label: `Less letting-up — commission (${commissionPct}%)`, value: capMoney(net * (commissionPct / 100)) });
-  const capex = capNum(meta.ciCapex);
+  if (rentLoss != null) rows.push({ label: `Less letting-up — rent loss (${monthsLoss} months)`, value: capMoney(-rentLoss) });
+  if (incentives != null) rows.push({ label: `Less letting-up — incentives (${monthsIncentive} months)`, value: capMoney(-incentives) });
+  if (commission != null) rows.push({ label: `Less letting-up — commission (${commissionPct}%)`, value: capMoney(-commission) });
   if (capex != null) rows.push({ label: "Less capex", value: capMoney(-Math.abs(capex)) });
-  if (afterAdjustment != null) rows.push({ label: "Value after rent adjustment", value: capMoney(afterAdjustment) });
+  if (nonCore != null) rows.push({ label: "Plus non-core income (PV)", value: capMoney(nonCore) });
+  if (afterAdjustment != null) rows.push({ label: "Value after adjustments", value: capMoney(afterAdjustment) });
   if (adopted != null) rows.push({ label: "Adopt for practical purposes (rounded)", value: capMoney(adopted), strong: true });
   return rows;
 }
@@ -228,15 +253,22 @@ function costLineDepreciation(line: { area?: string; rate?: string; depreciation
   return gross * (dep / 100);
 }
 
-function costLineValue(line: { area?: string; rate?: string; depreciation?: string; nominal?: string }): number | null {
+function costLineValue(line: { area?: string; rate?: string; depreciation?: string; nominal?: string; overrideValue?: string }): number | null {
+  const ov = costLineNum(line.overrideValue);
+  if (ov != null) return ov;
   const gross = costLineNew(line);
   if (gross == null) return null;
   const dep = costLineDepreciation(line);
   return dep != null ? gross - dep : gross;
 }
 
-function costLineEntered(line: { area?: string; rate?: string; nominal?: string }): boolean {
-  return Boolean(String(line.area ?? "").trim() || String(line.rate ?? "").trim() || String(line.nominal ?? "").trim());
+function costLineEntered(line: { area?: string; rate?: string; nominal?: string; overrideValue?: string }): boolean {
+  return Boolean(
+    String(line.area ?? "").trim()
+    || String(line.rate ?? "").trim()
+    || String(line.nominal ?? "").trim()
+    || String(line.overrideValue ?? "").trim(),
+  );
 }
 
 function formatCostMoney(n: number | null): string {
@@ -727,7 +759,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
   const coValuers = (m.valuers ?? []).filter((row) => row.include !== false && row.name).map((row) => row.name);
   const preparedBy = [student, ...coValuers].filter(Boolean).join(" and ");
   const studentNo = get(v, "exam_student_number");
-  const instructing = get(v, "instr_from_name") || get(v, "prop_owner") || "the instructing party";
+  const instructing = get(v, "instr_from_name") || get(v, "prop_owner") || "";
   const purpose =
     purposeOfValuation(get(v, "prop_assignment"), v);
   const propertyType = formatPropertyType(v) || "Vacant residential land";
@@ -786,7 +818,8 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
   const opinionPronoun = valuerCount > 1 ? "our" : "my";
   const valueDateText = formatNarrativeDateOr(m.valueDate || get(v, "insp_date"), "[date of valuation]");
   const valueInFigures = m.valueAmount ? `$${formatCurrencyDisplay(m.valueAmount)}` : "";
-  const interest = m.interestValued?.trim() || "the unencumbered fee simple";
+  const isLeasedProperty = propertyIsLeased(m) || /leased|tenanted/i.test(get(v, "comm_occupancy"));
+  const interest = m.interestValued?.trim() || (isLeasedProperty ? "the fee simple interest subject to the existing lease(s)" : "the unencumbered fee simple");
   const gst = m.gstTreatment === "inclusive" ? "inclusive of GST" : m.gstTreatment === "not-applicable" ? "GST not being applicable" : "exclusive of GST";
   const valueStatement = m.valueAmount
     ? `It is ${opinionPronoun} opinion that the market value of ${interest} in the subject property as at ${valueDateText} is ${valueInFigures}${valueWords ? ` (${valueWords})` : ""}, ${gst}.`
@@ -806,7 +839,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
   const show41 = prints("acidSulphate");
   const show42 = prints("floodAssessment");
   const show43 = prints("noiseNuisances");
-  const show44 = prints("titleNotices") && Boolean(draft.narrative.titleNotices?.trim());
+  const showTitleNotices = prints("titleNotices") && Boolean(draft.narrative.titleNotices?.trim());
   const show51 = prints("location") && Boolean(draft.narrative.location?.trim() || addressLine);
   const show52 = prints("neighbourhood") && Boolean(draft.narrative.neighbourhood?.trim() || get(v, "nbhd_description"));
   const show53 = prints("amenities") && Boolean(draft.narrative.amenities?.trim() || get(v, "exam_amenities"));
@@ -820,7 +853,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
     .trim();
   const reconciliationText = withoutSourceNotes(draft.narrative.valueReconciliation?.trim() || "", printedSales).trim();
   const show82 = prints("salesComments") && Boolean(salesCommentsText);
-  const showLease = prints("leaseEvidence") && Boolean(
+  const showLease = prints("leaseEvidence") && !isVacantLand(v) && Boolean(
     draft.narrative.leaseEvidence?.trim()
     || (m.ciLeaseComps ?? []).some((c) => c.omitFromReport !== true && (c.address || c.leaseAmount || c.netRentPerM2 || c.nla)),
   );
@@ -842,14 +875,16 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
       extraAnnexGroups.length ||
       showWorkingFile,
   );
-  const show4 = show40 || show41 || show42 || show43 || show44;
+  const show4 = show40 || show41 || show42 || show43;
   const show5 = show51 || show52 || show53 || show54;
   const show6 = show61 || show62 || show63 || show64 || Boolean(get(v, "exam_market_commentary"));
-  const major = includedNumbers([true, true, true, show4, show32, show5, show6, true, true, show9, hasAnnexures]);
-  const n1 = includedNumbers([show11, true, true, true, true]);
+  const showAssumptions = prints("assumptions");
+  const showReliance = prints("disclaimer");
+  const major = includedNumbers([true, true, true, show4, show32, show5, show6, true, true, showAssumptions, show9, hasAnnexures]);
+  const n1 = includedNumbers([show11, true, true, true, true, showReliance]);
   const n2 = includedNumbers([show21, true, true]);
   const n3 = includedNumbers([true, selectedOverlays.length > 0]);
-  const n4 = includedNumbers([show41, show42, show43, show44]);
+  const n4 = includedNumbers([show41, show42, show43]);
   const n5 = includedNumbers([show51, show52, show53, show54]);
   const n6 = includedNumbers([show61, show62, show63, show64]);
   const showMarket = true;
@@ -859,11 +894,12 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
   const showIncomeRec = showIncome && Boolean((draft.narrative.incomeReconciliation || m.incomeReconciliation)?.trim() || m.incomeApproachValue);
   const showCostRec = showCostSection && Boolean((draft.narrative.costReconciliation || m.costReconciliation)?.trim() || m.costApproachValue);
   const showFinalRec = show83 || Boolean(m.marketApproachValue || m.incomeApproachValue || m.costApproachValue);
-  const n8 = includedNumbers([showMarket, showIncome, showCostSection, showFinalRec, show84, show85, true, prints("disclaimer")]);
+  const n8 = includedNumbers([showMarket, showIncome, showCostSection, showFinalRec, show84, show85]);
   const t = (n: number, title: string) => majorTitle(n, title);
   const toc = [
     { id: "exam-summary", label: "Executive Summary" },
     { id: "exam-1", label: t(major[0], "Basis of Value") },
+    ...(showReliance ? [{ id: "exam-reliance", label: subTitle(major[0], n1[5], "Purpose and reliance") }] : []),
     { id: "exam-2", label: t(major[1], "Title and Property Details") },
     { id: "exam-3", label: t(major[2], "Planning Controls") },
     ...(show4 ? [{ id: "exam-4", label: t(major[3], "Environmental Issues") }] : []),
@@ -876,17 +912,12 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
     ...(showIncome ? [{ id: "exam-8-income", label: `${major[8]}.${n8[1]} Income approach` }] : []),
     ...(showCostSection ? [{ id: "exam-8-cost", label: `${major[8]}.${n8[2]} Cost approach` }] : []),
     ...(showFinalRec ? [{ id: "exam-8-3", label: `${major[8]}.${n8[3]} Final reconciliation` }] : []),
-    ...(prints("disclaimer")
-      ? [{ id: "exam-reliance", label: subTitle(major[8], n8[7], "Reliance and terms of use") }]
-      : []),
-    ...(draft.narrative.assumptions?.trim() || get(v, "exam_assumptions")
-      ? [{ id: "exam-assumptions", label: subTitle(major[8], n8[7] + 1, "Assumptions") }]
-      : []),
-    ...(show9 ? [{ id: "exam-9", label: t(major[9], "List of References") }] : []),
+    ...(showAssumptions ? [{ id: "exam-assumptions", label: t(major[9], "Assumptions and Qualifications") }] : []),
+    ...(show9 ? [{ id: "exam-9", label: t(major[10], "List of References") }] : []),
     ...(showReflection
       ? [{ id: "exam-reflection", label: "Review of learning outcomes" }]
       : []),
-    ...(hasAnnexures ? [{ id: "exam-10", label: t(major[10], "Annexures") }] : []),
+    ...(hasAnnexures ? [{ id: "exam-10", label: t(major[11], "Annexures") }] : []),
   ];
 
   const hasMarketParts = Boolean(
@@ -928,7 +959,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
         {coverLotPlan(v) ? (
           <p className="exam-cover-meta">{coverLotPlan(v)}</p>
         ) : null}
-        <p className="exam-cover-meta">Prepared for {instructing}</p>
+        <p className="exam-cover-meta">Prepared for {instructing || "the instructing party"}</p>
         <p className="exam-cover-meta">{propertyType}</p>
         <p className="exam-cover-meta">
           Basis of the valuation — {get(v, "insp_basis") || "Market value"}
@@ -986,7 +1017,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
           { label: "Real Property Description", value: lotPlan },
           { label: "Property Type", value: propertyType },
           { label: "Property rights", value: get(v, "prop_rights") },
-          { label: "Instructing Party", value: instructing },
+          { label: "Instructing Party", value: instructing || "—" },
           { label: "Valuation Purpose", value: purpose },
           {
             label: "Brief description of the subject property",
@@ -998,6 +1029,37 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
           { label: "Date of Valuation", value: formatNarrativeDate(m.valueDate) },
         ]}
       />
+      {(() => {
+        const keyMetrics = nonBlankExecutiveKeyMetrics(v, m);
+        if (keyMetrics.length === 0) return null;
+        return (
+          <div className="report-table-keep mt-3">
+            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: TEAL }}>
+              Key valuation metrics
+            </p>
+            <table className="mt-1 w-full border-collapse text-xs">
+              <thead>
+                <tr style={{ background: TEAL, color: "#fff" }}>
+                  {keyMetrics.map((km) => (
+                    <th key={km.key} className="border px-2 py-1 text-left font-semibold" style={{ borderColor: RULE }}>
+                      {km.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr style={{ background: STRIPE }}>
+                  {keyMetrics.map((km) => (
+                    <td key={km.key} className="border px-2 py-1 font-semibold" style={{ borderColor: RULE }}>
+                      {km.value}
+                    </td>
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
       {zoningMap?.url ? (
         <figure className="mt-3">
           <img src={zoningMap.url} alt="Zoning map" className="max-h-48 w-auto rounded border border-slate-200" />
@@ -1026,7 +1088,16 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
       <Keep>
       <H2>{subTitle(major[0], n1[1], "Extent of investigation")}</H2>
       <Para>
-        The improvements were inspected internally. The title particulars and the planning controls set out in this report have been relied upon. The building areas have been adopted from the inspection. No structural survey or environmental audit has been undertaken.
+        {(() => {
+          const accessLimits = get(v, "insp_access_limits");
+          if (isVacantLand(v)) {
+            return "The subject site was inspected on site. The title particulars and the planning controls set out in this report have been relied upon. Site areas have been adopted from title and planning records. No geotechnical survey or environmental audit has been undertaken.";
+          }
+          if (accessLimits && /external|kerbside|curbside|desktop|no internal|restricted/i.test(accessLimits)) {
+            return `The property was inspected subject to recorded access limitations (${accessLimits}). The title particulars and the planning controls set out in this report have been relied upon. No structural survey or environmental audit has been undertaken.`;
+          }
+          return `The property was inspected on site (internal and external where accessible). The title particulars and the planning controls set out in this report have been relied upon. Building areas have been adopted from the inspection and available records. No structural survey or environmental audit has been undertaken.${accessLimits ? ` Access limitations recorded: ${accessLimits}.` : ""}`;
+        })()}
       </Para>
       </Keep>
 
@@ -1062,6 +1133,24 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
         conditions.
       </Para>
       </Keep>
+      {showReliance ? (() => {
+        const autoReliance = buildPurposeAndReliance(v, m);
+        const manualText = draft.narrative.disclaimer?.trim() || get(v, "exam_limitations");
+        const relianceText = manualText || autoReliance.text;
+        return (
+          <Keep>
+            <div id="exam-reliance">
+              <H2>{subTitle(major[0], n1[5], "Purpose and reliance")}</H2>
+              {!manualText && autoReliance.missingPurpose ? (
+                <p className="mt-1 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900">
+                  Valuation purpose is not recorded. Enter the valuation purpose in the inspection form or edit this block before issuing.
+                </p>
+              ) : null}
+              <Prose text={relianceText} />
+            </div>
+          </Keep>
+        );
+      })() : null}
 
       <Lead id="exam-2" title={t(major[1], "Title and Property Details")}>
       <Keep>
@@ -1128,13 +1217,37 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
               ? draft.narrative.legalAccess?.trim() || buildLegalAccess(v)
               : "",
           },
+          {
+            label: "Easements, encumbrances and restrictions",
+            value: australianiseSpelling(
+              (narrativePrints(m, "encumbrancesSummary")
+                ? draft.narrative.encumbrancesSummary?.trim()
+                : "") || buildEncumbrancesSummary(v),
+            ),
+          },
         ]}
       />
-      <Para>Title particulars are taken from the current title search annexed to this report.</Para>
+      <Para>
+        {titlePages.length > 0
+          ? "Title particulars are taken from the current title search annexed to this report."
+          : "Title particulars are taken from the title search information recorded for this valuation."}
+        {(() => {
+          const ta = effectiveTitleAssumption(m);
+          return !ta.isDeleted && ta.text.trim() ? ` ${ta.text.trim()}` : "";
+        })()}
+      </Para>
       </Keep>
       {narrativePrints(m, "titleSearchNarrative") &&
       titleSearchNarrativeWithoutGridFacts(draft.narrative.titleSearchNarrative ?? "").trim() ? (
         <Prose text={titleSearchNarrativeWithoutGridFacts(draft.narrative.titleSearchNarrative ?? "")} />
+      ) : null}
+      {showTitleNotices ? (
+        <Keep>
+          <h3 className="report-h2 report-heading-lead mt-3 text-[0.9rem] font-semibold" style={{ color: TEAL }}>
+            Title notices
+          </h3>
+          <Prose text={draft.narrative.titleNotices} />
+        </Keep>
       ) : null}
 
       <Keep>
@@ -1158,14 +1271,6 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
               : "",
           },
           { label: "Utilities", value: servicesText },
-          {
-            label: "Easements, encumbrances and restrictions",
-            value: australianiseSpelling(
-              (narrativePrints(m, "encumbrancesSummary")
-                ? draft.narrative.encumbrancesSummary?.trim()
-                : "") || buildEncumbrancesSummary(v),
-            ),
-          },
         ]}
       />
       </Keep>
@@ -1232,13 +1337,19 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
                     <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>
                       {map?.url ? <img src={map.url} alt={label} className="h-16 w-auto rounded" /> : "—"}
                     </td>
-                    <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{analysis?.criteria?.trim() || get(v, "prop_zoning") || "—"}</td>
+                    <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{analysis?.criteria?.trim() || "—"}</td>
                     <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{analysis?.impact?.trim() || "See planning scheme for criteria and impact."}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+          <Para>
+            The extent and planning impact of the recorded overlay(s) should be confirmed against the current planning scheme. Any portion of the site constrained or excluded by an overlay is valued as having restricted utility and not fully available for unconstrained development.
+            {/mortgage|security|lending|finance/i.test(purpose)
+              ? " For mortgage security purposes, the lender should verify the overlay extent and planning controls against the current planning scheme prior to relying on the security."
+              : ""}
+          </Para>
         </Keep>
       ) : null}
 
@@ -1265,16 +1376,13 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
       </Keep> : null}
       {show43 ? <Keep>
       <H2>{subTitle(major[3], n4[2], "Noise and other nuisances")}</H2>
-      {draft.narrative.envIntro?.trim() ? <Prose text={draft.narrative.envIntro} /> : (
+      {draft.narrative.noiseNuisances?.trim() ? (
+        <Prose text={draft.narrative.noiseNuisances} />
+      ) : (
         <Para>
-          {draft.narrative.noiseNuisances?.trim() ||
-            "No formal acoustic report has been obtained. Comment is limited to features recorded on the inspection."}
+          No formal acoustic report has been obtained. Comment is limited to features recorded on the inspection.
         </Para>
       )}
-      </Keep> : null}
-      {show44 ? <Keep>
-      <H2>{subTitle(major[3], n4[3], "Title notices")}</H2>
-      <Prose text={draft.narrative.titleNotices} />
       </Keep> : null}
 
       {show32 ? (
@@ -1392,18 +1500,11 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
       <div className="mt-4">
         <RiskAnalysisProse
           text={
-            [
-              riskCommentsForPrint(
-                v,
-                draft.narrative.riskAnalysis,
-                draft.reportMeta.manualNarrative?.riskAnalysis === true,
-              ) || get(v, "exam_risk_commentary"),
-              /overlay/i.test(String(v["prop_adverse_site"] ?? ""))
-                ? "A mortgagee should require the overlay to be confirmed against the planning scheme before relying on the security, and should treat any land excluded by the overlay as not fully available."
-                : "",
-            ]
-              .filter(Boolean)
-              .join("\n\n")
+            riskCommentsForPrint(
+              v,
+              draft.narrative.riskAnalysis,
+              draft.reportMeta.manualNarrative?.riskAnalysis === true,
+            ) || get(v, "exam_risk_commentary")
           }
         />
       </div>
@@ -1424,7 +1525,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
           <Para>No sales evidence has been recorded.</Para>
         ) : (
           <div className="space-y-6">
-            {isCommercialType(v) || isIndustrialType(v) ? (
+            {isImprovedCommercialOrIndustrial(v) ? (
             <CommercialEvidenceSchedule
               kind="sales"
               sales={printedSales}
@@ -1475,7 +1576,6 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             <Prose text={salesCommentsText} />
           </Keep>
         ) : null}
-
         {draft.reportMeta.salesMapUrl && m.printSalesMap !== false ? (
           <div className="report-map-page break-before-page break-after-page flex min-h-[90vh] flex-col items-center justify-center">
             <p className="mb-3 text-sm font-semibold uppercase tracking-wide">Direct comparison — sales map</p>
@@ -1535,6 +1635,51 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             <h2 id="exam-8-income" className="report-h2 report-heading-lead mt-8 border-b pb-1 text-[1.05rem] font-semibold" style={{ color: TEAL, borderColor: RULE }}>{`${major[8]}.${n8[1]} Income approach`}</h2>
           </div>
         ) : null}
+        {(isCommercialType(v) || isIndustrialType(v)) && m.adoptedMetrics?.deleted !== true && (() => {
+          // Vacant land: only the land-rate metric applies (no rent, building or cap-rate metrics).
+          const allMetricRows = buildAdoptedMetricsRows(printedSales, m).filter(
+            (r) => !isVacantLand(v) || r.key === "landValuePerM2",
+          );
+          if (!hasAdoptedMetricsContent(allMetricRows)) return null;
+          const metricRows = allMetricRows.filter(
+            (r) =>
+              (r.range.trim() !== "" && r.range.trim() !== "—")
+              || (r.adopted.trim() !== "" && r.adopted.trim() !== "—")
+              || r.notes.trim() !== "",
+          );
+          if (metricRows.length === 0) return null;
+          return (
+            <Keep>
+              <h3 className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
+                Adopted metrics
+              </h3>
+              <table className="mt-2 w-full border-collapse text-xs">
+                <thead>
+                  <tr style={{ background: TEAL, color: "#fff" }}>
+                    <th className="border px-2 py-1.5 text-left" style={{ borderColor: RULE }}>Metric</th>
+                    <th className="border px-2 py-1.5 text-right" style={{ borderColor: RULE }}>Indicated range</th>
+                    <th className="border px-2 py-1.5 text-right" style={{ borderColor: RULE }}>Adopted figure</th>
+                    {metricRows.some((r) => r.notes.trim()) ? (
+                      <th className="border px-2 py-1.5 text-left" style={{ borderColor: RULE }}>Notes</th>
+                    ) : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {metricRows.map((row, i) => (
+                    <tr key={row.key} style={{ background: i % 2 === 0 ? STRIPE : "#fff" }}>
+                      <td className="border px-2 py-1.5 font-medium" style={{ borderColor: RULE }}>{row.label}</td>
+                      <td className="border px-2 py-1.5 text-right" style={{ borderColor: RULE }}>{row.range || "—"}</td>
+                      <td className="border px-2 py-1.5 text-right font-semibold" style={{ borderColor: RULE }}>{row.adopted || "—"}</td>
+                      {metricRows.some((r) => r.notes.trim()) ? (
+                        <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{row.notes || ""}</td>
+                      ) : null}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Keep>
+          );
+        })()}
         {showDcf ? (
           <Keep>
             <h3 id="exam-8-dcf" className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
@@ -1543,6 +1688,18 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             <Prose text={withoutSourceNotes(draft.narrative.dcfApproach || "", printedSales)} />
           </Keep>
         ) : null}
+        {isImprovedCommercialOrIndustrial(v) && (() => {
+          const capJust = effectiveCapRateJustification(printedSales, m);
+          if (capJust.isDeleted || !capJust.text.trim()) return null;
+          return (
+            <Keep>
+              <h3 className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
+                Capitalisation-rate justification
+              </h3>
+              <Prose text={capJust.text.trim()} />
+            </Keep>
+          );
+        })()}
         {(m.ciCapRate || m.ciAdoptedRentPerM2 || m.ciAdoptedValueOverride || m.ciPassingRentOverride || m.ciStartingRent || m.ciLeaseStartDate) && m.printCapTable !== false ? (
           <div className="report-keep-block">
             <h3 id="exam-8-cap" className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
@@ -1602,6 +1759,53 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
               </div>
             ) : null}
 
+            {(() => {
+              const landConc = effectiveLandValueConclusion(m);
+              if (landConc.isDeleted || !landConc.text.trim()) return null;
+              return (
+                <div className="mt-3">
+                  <Prose text={landConc.text.trim()} />
+                </div>
+              );
+            })()}
+            {(() => {
+              const usable = effectiveUsableSpace(v, m);
+              if (usable.isDeleted || usable.rows.length === 0) return null;
+              return (
+                <div className="mt-4">
+                  <h3 className="text-[0.9rem] font-semibold" style={{ color: TEAL }}>Usable space summary</h3>
+                  <table className="mt-2 w-full border-collapse text-xs">
+                    <thead>
+                      <tr style={{ background: TEAL, color: "#fff" }}>
+                        <th className="border px-2 py-1.5 text-left" style={{ borderColor: RULE }}>Category</th>
+                        <th className="border px-2 py-1.5 text-right" style={{ borderColor: RULE }}>Area (m²)</th>
+                        {usable.rows.some((r) => r.notes?.trim()) ? (
+                          <th className="border px-2 py-1.5 text-left" style={{ borderColor: RULE }}>Notes</th>
+                        ) : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usable.rows.map((row, i) => (
+                        <tr key={row.id} style={{ background: i % 2 === 0 ? STRIPE : "#fff" }}>
+                          <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{row.category}</td>
+                          <td className="border px-2 py-1.5 text-right" style={{ borderColor: RULE }}>{row.numericArea != null ? `${Math.round(row.numericArea).toLocaleString("en-AU")} m²` : (row.area || "—")}</td>
+                          {usable.rows.some((r) => r.notes?.trim()) ? (
+                            <td className="border px-2 py-1.5" style={{ borderColor: RULE }}>{row.notes || ""}</td>
+                          ) : null}
+                        </tr>
+                      ))}
+                      <tr style={{ background: STRIPE }}>
+                        <td className="border px-2 py-1.5 font-semibold" style={{ borderColor: RULE }}>Total usable / recorded area</td>
+                        <td className="border px-2 py-1.5 text-right font-semibold" style={{ borderColor: RULE }}>{Math.round(usable.totalArea).toLocaleString("en-AU")} m²</td>
+                        {usable.rows.some((r) => r.notes?.trim()) ? (
+                          <td className="border px-2 py-1.5" style={{ borderColor: RULE }} />
+                        ) : null}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
             <h3 className="mt-4 text-[0.9rem] font-semibold" style={{ color: TEAL }}>Summation method</h3>
             {m.costApproach ? (
               <table className="mt-2 w-full border-collapse text-xs">
@@ -1711,8 +1915,24 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             />
           </>
         ) : null}
-        <div className="report-result-sign">
-        <H2>{subTitle(major[8], n8[6], "Valuation result")}</H2>
+      </section>
+
+      {showAssumptions ? (
+        <Lead id="exam-assumptions" title={t(major[9], "Assumptions and Qualifications")}>
+          <Keep>
+            <Prose
+              text={
+                draft.narrative.assumptions?.trim()
+                || get(v, "exam_assumptions")
+                || buildStandardAssumptions()
+              }
+            />
+          </Keep>
+        </Lead>
+      ) : null}
+
+      <div className="report-result-sign mt-6">
+        <H1>Valuation Result</H1>
         {prints("valuationResult") ? (
           <Para>
             {opinionText(draft.narrative.valuationResult, valueStatement)}
@@ -1721,37 +1941,16 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
         {prints("valuationReliance") ? (
           <Para>
             {draft.narrative.valuationReliance?.trim() ||
-              `The opinion of market value is current as at the date of valuation and is not to be read or relied upon after the expiration of the reliance period without further review by the valuer. The opinion is as at ${formatNarrativeDateOr(m.valueDate, "the date of valuation")} and is not to be read after the reliance period without a review.`}
+              `The opinion of market value is current as at ${formatNarrativeDateOr(m.valueDate, "the date of valuation")} only and must not be relied upon after the expiration of the reliance period without further review by the valuer.`}
           </Para>
         ) : null}
         <div className="mt-4">
           <ExamSignature draft={draft} />
         </div>
-        </div>
-      </section>
-
-      {prints("disclaimer") ? (
-        <SectionOpen
-          id="exam-reliance"
-          title={subTitle(major[8], n8[7], "Reliance and terms of use")}
-          text={
-            draft.narrative.disclaimer?.trim() ||
-            get(v, "exam_limitations") ||
-            "This report was prepared for the instructing party for the stated purpose only. No other party may rely on it without written authorisation. It should not be relied upon more than 30 days after the date of valuation."
-          }
-        />
-      ) : null}
-      {draft.narrative.assumptions?.trim() || get(v, "exam_assumptions") ? (
-        <div className="mt-4">
-          <H2 id="exam-assumptions">{subTitle(major[8], n8[7] + 1, "Assumptions")}</H2>
-          <Prose
-            text={draft.narrative.assumptions?.trim() || get(v, "exam_assumptions")}
-          />
-        </div>
-      ) : null}
+      </div>
 
       <section className="report-section report-section-references">
-      {show9 ? <Lead id="exam-9" title={t(major[9], "References")}>
+      {show9 ? <Lead id="exam-9" title={t(major[10], "References")}>
       <Keep>
       {narrativePrints(m, "references") ? (
         referencesForPrint(
@@ -1815,7 +2014,7 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
         </section>
       ) : null}
 
-      {hasAnnexures ? <Lead id="exam-10" title={t(major[10], "Annexures")}>
+      {hasAnnexures ? <Lead id="exam-10" title={t(major[11], "Annexures")}>
       <ol className="ml-5 list-decimal space-y-0.5 text-sm">
         {annexurePhotos.length > 0 ? <li>Subject photographs</li> : null}
         {printedSales.some((s) => s.photoUrl) ? <li>Comparable sale photographs</li> : null}

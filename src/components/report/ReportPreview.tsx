@@ -21,6 +21,9 @@ import {
 import { A4DocumentAnnex } from "@/components/report/A4DocumentAnnex";
 import { AdjustmentGridPrint } from "@/components/report/AdjustmentGridPrint";
 import { SalesEvidenceSchedule } from "@/components/report/SalesEvidenceSchedule";
+import { CommercialEvidenceSchedule } from "@/components/report/CommercialEvidenceSchedule";
+import { isVacantLand } from "@/lib/inspection/visibility";
+import { defaultPropertyDescription, isImprovedCommercialOrIndustrial } from "@/lib/report/areaBasis";
 import {
   printAdjustmentGridEnabled,
   printSalesEvidenceEnabled,
@@ -974,7 +977,7 @@ export function ReportPreview({
                     executiveSummaryBriefText({ brief: draft.narrative.brief }) ||
                     buildSummaryDescription(v) ||
                     [
-                      get(v, "imp_design") || "A residential dwelling",
+                      get(v, "imp_design") || defaultPropertyDescription(v),
                       siteArea ? `on a ${siteArea} allotment.` : "",
                     ]
                       .filter(Boolean)
@@ -1296,7 +1299,7 @@ export function ReportPreview({
         {isPhilReportType(reportType.id) ? (
           <>
             <Sub title="3.1  Local Authority">
-              <Para>{get(v, "prop_lga") || "Sunshine Coast Council"}</Para>
+              <Para>{get(v, "prop_lga") || "Local authority not recorded"}</Para>
             </Sub>
             <Sub title="3.2  Statutory Valuation">
               <Para>
@@ -1715,6 +1718,7 @@ export function ReportPreview({
       </Section>
 
       {/* ---- 7. Improvements ---- */}
+      {!isVacantLand(v) ? (
       <Section id="sec-improvements" number="7." title="Improvements">
         {isPhilReportType(reportType.id) ? (
           <>
@@ -1722,7 +1726,7 @@ export function ReportPreview({
               <Para>
                 {(draft.narrative.improvements || "").trim().split("\n")[0] ||
                   get(v, "imp_design") ||
-                  "A residential dwelling."}
+                  `${defaultPropertyDescription(v)}`}
               </Para>
             </Sub>
             <Sub title="7.2  Floor Areas (approx)">
@@ -1814,9 +1818,10 @@ export function ReportPreview({
           </>
         )}
       </Section>
+      ) : null}
 
       {/* ---- 8. Accommodation ---- */}
-      {!murray ? (
+      {!murray && !isVacantLand(v) ? (
       <Section id="sec-accommodation" number="8." title="Accommodation – Fixtures and Fittings">
         {isPhilReportType(reportType.id) ? (
           /* Samples: short prose only — rooms/beds/baths as brief facts, no outdoor areas */
@@ -1847,6 +1852,7 @@ export function ReportPreview({
             <Sub title="9.1  Encroachments">
               <Para>{BOILERPLATE.encroachments}</Para>
             </Sub>
+            {!isVacantLand(v) ? (
             <Sub title="9.2  Condition of Improvements">
               {draft.narrative.conditionImprovements?.trim() ? (
                 <Prose text={draft.narrative.conditionImprovements} />
@@ -1860,6 +1866,7 @@ export function ReportPreview({
                 and not a structural survey.
               </Para>
             </Sub>
+            ) : null}
             <Sub title="9.3  Development Potential">
               <Para>{BOILERPLATE.developmentPotential}</Para>
             </Sub>
@@ -1932,10 +1939,25 @@ export function ReportPreview({
             ) : null}
 
             {printSalesEvidenceEnabled(draft.reportMeta) ? (
+            isImprovedCommercialOrIndustrial(v) ? (
+            <CommercialEvidenceSchedule
+              kind="sales"
+              sales={printedSales}
+              values={v}
+              meta={draft.reportMeta}
+              pools={{
+                sales: draft.sales,
+                leases: draft.reportMeta.ciLeaseComps,
+                landSales: draft.reportMeta.ciLandSales,
+              }}
+              headerClassName="bg-[var(--page-foreground)]/5"
+            />
+            ) : (
             <SalesEvidenceSchedule
               sales={printedSales}
               headerClassName="bg-[var(--page-foreground)]/5"
             />
+            )
             ) : null}
             {printAdjustmentGridEnabled(draft.reportMeta) ? (
               <AdjustmentGridPrint

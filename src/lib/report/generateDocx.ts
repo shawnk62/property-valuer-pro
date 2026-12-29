@@ -19,6 +19,9 @@ import {
 } from "docx";
 import { australianiseSpelling } from "@/lib/report/australianEnglish";
 import { isShawnExamType } from "@/lib/report/reportTypes";
+import { isVacantLand } from "@/lib/inspection/visibility";
+import { isImprovedCommercialOrIndustrial, reportCoverTitle } from "@/lib/report/areaBasis";
+import { buildSaleSummaryRow } from "@/components/report/commercialEvidenceSummary";
 import { SHAWN_EXAM_STYLE } from "@/lib/report/shawnExamStyle";
 import { generateShawnDocx } from "@/lib/report/generateShawnDocx";
 import { formatNarrativeDate, formatNarrativeDateOr } from "@/lib/report/dates";
@@ -110,10 +113,10 @@ function prose(body: string): Paragraph[] {
 
 function thinBorder() {
   return {
-    top: { style: BorderStyle.NIL as const },
+    top: { style: BorderStyle.NIL },
     bottom: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
-    left: { style: BorderStyle.NIL as const },
-    right: { style: BorderStyle.NIL as const },
+    left: { style: BorderStyle.NIL },
+    right: { style: BorderStyle.NIL },
   };
 }
 
@@ -317,7 +320,7 @@ async function pushInlineMap(
 export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
   const assignment = String(draft.values["prop_assignment"] ?? "");
   if (isShawnExamType(assignment)) return generateShawnDocx(draft);
-  const m = draft.meta;
+  const m = draft.reportMeta;
   const v = draft.values;
   const firmFallback = isShawnExamType(assignment) ? SHAWN_EXAM_STYLE.firmName : "";
   const addr = addressLine(draft);
@@ -347,7 +350,7 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
 
   children.push(
     p("Valuation Summary", { center: true, bold: true, size: 28, after: 60 }),
-    p(isShawnExamType(assignment) ? "Valuation Report" : "Residential Valuation Report", { center: true, size: 18, after: 200 }),
+    p(isShawnExamType(assignment) ? "Valuation Report" : reportCoverTitle(v), { center: true, size: 18, after: 200 }),
   );
 
   // Bordered address / value band
@@ -681,6 +684,8 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
   children.push(p(BOILERPLATE.encroachments));
 
   // ---- 7 ----
+  const vacantLand = isVacantLand(v);
+  if (!vacantLand) {
   children.push(sectionHeading("7.", "Improvements"));
   if (draft.narrative.improvements.trim()) {
     children.push(subHeading("7.1  General description"));
@@ -732,11 +737,13 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
   children.push(sectionHeading("8.", "Accommodation – Fixtures and Fittings"));
   if (draft.narrative.accommodation.trim()) children.push(...prose(draft.narrative.accommodation));
   push(children, factsTable(draft, ["imp_rooms", "imp_beds", "imp_baths", "accom", "park", "anc"]));
+  }
 
   // ---- 9 ----
   children.push(sectionHeading("9.", "Improvements – Other Valuation Issues"));
   children.push(subHeading("9.1  Encroachments"));
   children.push(p(BOILERPLATE.encroachments));
+  if (!vacantLand) {
   children.push(subHeading("9.2  Condition of Improvements"));
   {
     const condText = (draft.narrative.conditionImprovements || "").trim();
@@ -749,6 +756,7 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
       if (other) children.push(...prose(other));
     }
     children.push(p(BOILERPLATE.conditionOfImprovements));
+  }
   }
   children.push(subHeading("9.3  Development Potential"));
   children.push(p(BOILERPLATE.developmentPotential));
@@ -809,6 +817,88 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
       }
     }
 
+    // Improved commercial / industrial: commercial schedule columns (as in Preview).
+    if (isImprovedCommercialOrIndustrial(v)) {
+      const pools = {
+        sales: draft.sales,
+        leases: draft.reportMeta.ciLeaseComps,
+        landSales: draft.reportMeta.ciLandSales,
+      };
+      const ciHeaders = ["No.", "Address", "Price", "Date", "Bldg", "Bldg/m²", "Land", "Land/m²", "Yield"];
+      const ciWidths = [0.05, 0.22, 0.12, 0.1, 0.09, 0.1, 0.09, 0.1, 0.13].map((f) => Math.floor(CONTENT_WIDTH * f));
+      const ciBorders = {
+        top: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+        bottom: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+        left: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+        right: { style: BorderStyle.SINGLE, size: 4, color: "CCCCCC" },
+      };
+      const ciCell = (text: string, i: number, bold = false) =>
+        new TableCell({
+          width: { size: ciWidths[i], type: WidthType.DXA },
+          borders: ciBorders,
+          children: (text || "—").split("\n").map(
+            (line) =>
+              new Paragraph({
+                children: [run(line || " ", { bold, size: 16 })],
+                spacing: { after: 20 },
+              }),
+          ),
+        });
+      const ciRows: TableRow[] = [
+        new TableRow({
+          tableHeader: true,
+          children: ciHeaders.map((h, i) => ciCell(h, i, true)),
+        }),
+      ];
+      sales.forEach((sale, idx) => {
+        const row = buildSaleSummaryRow(sale, idx + 1, draft.reportMeta, pools);
+        const yieldText = row.indicatedYield
+          ? row.netRentUsed
+            ? `${row.indicatedYield}\n(Net ${row.netRentUsed})`
+            : row.indicatedYield
+          : "";
+        ciRows.push(
+          new TableRow({
+            cantSplit: true,
+            children: [
+              String(idx + 1),
+              row.address,
+              row.price,
+              row.date,
+              row.buildingArea,
+              row.pricePerM2Building,
+              row.landArea,
+              row.pricePerM2Land,
+              yieldText,
+            ].map((c, i) => ciCell(c, i)),
+          }),
+        );
+        const comment = cleanSaleProse((sale.narrative && sale.narrative.trim()) || sale.comments || "");
+        if (comment) {
+          ciRows.push(
+            new TableRow({
+              cantSplit: true,
+              children: [
+                new TableCell({
+                  columnSpan: ciHeaders.length,
+                  borders: ciBorders,
+                  children: comment.split(/\n+/).filter(Boolean).map(
+                    (para) => new Paragraph({ children: [run(para, { size: 16 })], spacing: { after: 40 } }),
+                  ),
+                }),
+              ],
+            }),
+          );
+        }
+      });
+      children.push(
+        new Table({
+          width: { size: CONTENT_WIDTH, type: WidthType.DXA },
+          columnWidths: ciWidths,
+          rows: ciRows,
+        }),
+      );
+    } else {
     // Table matching Preview columns
     const colW = [
       Math.floor(CONTENT_WIDTH * 0.06),
@@ -883,6 +973,7 @@ export async function generateValuationDocx(draft: ReportDraft): Promise<Blob> {
         rows: [headerRow, ...bodyRows],
       }),
     );
+    }
 
     // Front elevation photos (one per comparable with photoUrl)
     for (let i = 0; i < sales.length; i++) {

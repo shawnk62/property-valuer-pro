@@ -8,8 +8,9 @@ import { useEffect, useRef } from "react";
 import type { InspectionValues, ReportMeta } from "@/lib/report/types";
 import { costApproachCalc } from "@/lib/report/commercialCalculations";
 import { isCommercialType, isIndustrialType, isVacantLand } from "@/lib/inspection/visibility";
+import { LandValueConclusionEditor, UsableSpaceTableEditor } from "./GeneratedReportBlocks";
 
-type Line = { name: string; area?: string; rate?: string; depreciation?: string; nominal?: string };
+type Line = { name: string; area?: string; rate?: string; depreciation?: string; nominal?: string; overrideValue?: string };
 
 const INDUSTRIAL_MAIN: Line[] = [
   { name: "Main warehouse/factory area" },
@@ -58,6 +59,8 @@ function str(values: InspectionValues, key: string): string {
 }
 
 function lineValue(line: Line): number | null {
+  const override = num(line.overrideValue);
+  if (override != null) return override;
   const nominal = num(line.nominal);
   if (nominal != null) {
     const dep = num(line.depreciation);
@@ -138,16 +141,35 @@ function LineRow({
   index,
   list,
   onUpdate,
+  onRemove,
 }: {
   line: Line;
   index: number;
   list: "mainBuilding" | "ancillary";
   onUpdate: (list: "mainBuilding" | "ancillary", index: number, field: keyof Line, value: string) => void;
+  onRemove: (list: "mainBuilding" | "ancillary", index: number) => void;
 }) {
   const value = lineValue(line);
   return (
     <tr className="border-b border-slate-100">
-      <td className="py-1 pr-2 text-slate-600">{line.name}</td>
+      <td className="py-1 pr-1">
+        <div className="flex items-center gap-1">
+          <input
+            className="w-full border border-slate-300 rounded px-1 py-0.5 text-xs text-slate-700"
+            value={line.name ?? ""}
+            placeholder="Component"
+            onChange={(e) => onUpdate(list, index, "name", e.target.value)}
+          />
+          <button
+            type="button"
+            onClick={() => onRemove(list, index)}
+            title="Remove line"
+            className="shrink-0 rounded px-1 text-xs text-slate-400 hover:bg-red-50 hover:text-red-600"
+          >
+            ×
+          </button>
+        </div>
+      </td>
       <td className="py-1 pr-1">
         <input className="w-full border border-slate-300 rounded px-1 py-0.5 text-xs" value={line.area ?? ""} placeholder="Area" onChange={(e) => onUpdate(list, index, "area", e.target.value)} />
       </td>
@@ -160,7 +182,15 @@ function LineRow({
       <td className="py-1 pr-1">
         <input className="w-full border border-slate-300 rounded px-1 py-0.5 text-xs" value={line.nominal ?? ""} placeholder="Nominal $" onChange={(e) => onUpdate(list, index, "nominal", e.target.value)} />
       </td>
-      <td className="py-1 text-right text-xs font-medium">{money(value)}</td>
+      <td className="py-1 text-right text-xs font-medium">
+        <input
+          className={`w-24 rounded border px-1 py-0.5 text-right text-xs font-medium ${line.overrideValue?.trim() ? "border-amber-400 bg-amber-50/60" : "border-slate-200 bg-transparent"}`}
+          value={line.overrideValue ?? ""}
+          placeholder={money(value)}
+          title={line.overrideValue?.trim() ? "Manual value override (clear to restore calculated value)" : "Auto-calculated depreciated value (type to override)"}
+          onChange={(e) => onUpdate(list, index, "overrideValue", e.target.value)}
+        />
+      </td>
     </tr>
   );
 }
@@ -210,6 +240,16 @@ export function CostApproachSection({
     patch({ [list]: next });
   }
 
+  function addLine(list: "mainBuilding" | "ancillary") {
+    const current = list === "mainBuilding" ? main : ancillary;
+    patch({ [list]: [...current, { name: "" }] });
+  }
+
+  function removeLine(list: "mainBuilding" | "ancillary", index: number) {
+    const current = list === "mainBuilding" ? main : ancillary;
+    patch({ [list]: current.filter((_, i) => i !== index) });
+  }
+
   const landArea = num(stored.landArea);
   const landRate = num(stored.landRate);
   const landDirect = num(stored.landValue);
@@ -230,7 +270,9 @@ export function CostApproachSection({
       <div className="text-xs text-slate-500">
         Using the {variant === "industrial" ? "industrial" : "residential"} template. Areas pre-filled from the inspection where available. All fields remain editable.
       </div>
-      <div className="text-sm font-semibold text-slate-700">The cost approach to valuation</div>
+      <LandValueConclusionEditor meta={meta} onMeta={onMeta} />
+      <UsableSpaceTableEditor values={values} meta={meta} onMeta={onMeta} />
+      <div className="text-sm font-semibold text-slate-700">The cost approach to valuation (Summation)</div>
       <table className="w-full text-xs border-collapse">
         <thead>
           <tr className="border-b border-slate-200 text-left text-slate-500">
@@ -253,14 +295,28 @@ export function CostApproachSection({
           {landArea == null || landRate == null ? (
             <tr><td colSpan={6} className="py-1 text-xs text-amber-700">Land value needs an area and a rate, so the report can show how it was arrived at.</td></tr>
           ) : null}
-          <tr><td colSpan={6} className="pt-2 pb-1 text-xs font-semibold text-slate-600">Add — replacement costs of main building</td></tr>
-          {main.map((line, i) => <LineRow key={`main-${i}`} line={line} index={i} list="mainBuilding" onUpdate={updateLine} />)}
+          <tr>
+            <td colSpan={6} className="pt-2 pb-1 text-xs font-semibold text-slate-600">
+              <div className="flex items-center justify-between">
+                <span>Add — replacement costs of main building</span>
+                <button type="button" onClick={() => addLine("mainBuilding")} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[0.65rem] font-medium text-slate-700 hover:bg-slate-50">+ Add component</button>
+              </div>
+            </td>
+          </tr>
+          {main.map((line, i) => <LineRow key={`main-${i}`} line={line} index={i} list="mainBuilding" onUpdate={updateLine} onRemove={removeLine} />)}
           <tr className="border-b border-slate-200 bg-slate-50 font-medium">
             <td colSpan={5} className="py-1 pr-2">Total main building improvements</td>
             <td className="py-1 text-right">{money(mainTotal)}</td>
           </tr>
-          <tr><td colSpan={6} className="pt-2 pb-1 text-xs font-semibold text-slate-600">Add — ancillary improvements</td></tr>
-          {ancillary.map((line, i) => <LineRow key={`anc-${i}`} line={line} index={i} list="ancillary" onUpdate={updateLine} />)}
+          <tr>
+            <td colSpan={6} className="pt-2 pb-1 text-xs font-semibold text-slate-600">
+              <div className="flex items-center justify-between">
+                <span>Add — ancillary improvements</span>
+                <button type="button" onClick={() => addLine("ancillary")} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[0.65rem] font-medium text-slate-700 hover:bg-slate-50">+ Add ancillary</button>
+              </div>
+            </td>
+          </tr>
+          {ancillary.map((line, i) => <LineRow key={`anc-${i}`} line={line} index={i} list="ancillary" onUpdate={updateLine} onRemove={removeLine} />)}
           <tr className="border-b border-slate-200 bg-slate-50 font-medium">
             <td colSpan={5} className="py-1 pr-2">Total ancillary</td>
             <td className="py-1 text-right">{money(ancillaryTotal)}</td>

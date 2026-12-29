@@ -1,10 +1,12 @@
 import { schema } from "./schema";
 import type { InspectionRecord, InspectionValues } from "./types";
 import {
+  EDIT_LOCK_STALE_MS,
   getDeviceId,
   isLockStale,
   type EditLockInfo,
 } from "@/lib/inspection/editLock";
+import { copyReportPhoto } from "@/lib/report/photo-storage";
 import { supabase } from "@/lib/supabase";
 
 /**
@@ -84,6 +86,19 @@ function sanitizeFormText(value: string): string {
     out += ch;
   }
   return out;
+}
+
+function sanitizeJsonValue<T>(value: T): T {
+  if (typeof value === "string") return sanitizeFormText(value) as T;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) out[k] = sanitizeJsonValue(v);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export function sanitizeInspectionValues(values: InspectionValues): InspectionValues {
@@ -307,55 +322,72 @@ export const inspectionStore = {
       // Do not set submitted_* — new job starts as draft even if source was submitted
     };
 
-    const tryInsert = async (withExtras: ReportExtras | null) => {
-      const payload =
-        withExtras != null
-          ? { ...insertBase, report_extras: withExtras }
-          : { ...insertBase };
-      return supabase.from("inspections").insert(payload).select("*").single();
-    };
-
     const cleanExtras = slimExtras(extras);
 
-    // 1) Preferred: single insert including report_extras
-    let { data, error } = await tryInsert(cleanExtras);
+    // Insert the new job row first so we have its inspection ID for isolated Storage copies.
+    const { data, error } = await supabase
+      .from("inspections")
+      .insert(insertBase)
+      .select("*")
+      .single();
 
-    // 2) Column missing or RLS/schema issues around report_extras → insert bare row, then update
-    if (error && /report_extras|column|schema cache|Could not find/i.test(error.message || "")) {
-      const bare = await tryInsert(null);
-      if (bare.error) {
-        throw new Error(formatDbError(bare.error));
-      }
-      const record = rowToRecord(bare.data as DbRow);
+    if (!error && data) {
+      const record = rowToRecord(data as DbRow);
       if (cleanExtras) {
+        const cloneExtrasPhotos = async (raw: ReportExtras): Promise<ReportExtras> => {
+          const next: ReportExtras = { ...raw };
+          if (Array.isArray(raw.photos)) {
+            next.photos = await Promise.all(
+              raw.photos.map(async (p) => {
+                if (!p.storagePath) return p;
+                const copied = await copyReportPhoto(p.storagePath, record.id);
+                if (copied) return { ...p, url: copied.url, storagePath: copied.storagePath };
+                // Fall back to keeping the existing URL but detach storagePath so the copy cannot delete the original's file.
+                const { storagePath: _detach, ...rest } = p;
+                return rest;
+              }),
+            );
+          }
+          if (Array.isArray(raw.sales)) {
+            next.sales = await Promise.all(
+              raw.sales.map(async (s) => {
+                if (!s || typeof s !== "object") return s;
+                const sale = { ...(s as Record<string, unknown>) };
+                const path = typeof sale.photoStoragePath === "string" ? sale.photoStoragePath : "";
+                if (!path) return sale;
+                const copied = await copyReportPhoto(path, record.id);
+                if (copied) {
+                  sale.photoUrl = copied.url;
+                  sale.photoStoragePath = copied.storagePath;
+                } else {
+                  delete sale.photoStoragePath;
+                }
+                return sale;
+              }),
+            );
+          }
+          if (raw.reportMeta && typeof raw.reportMeta === "object") {
+            const meta = { ...(raw.reportMeta as Record<string, unknown>) };
+            const mapPath = typeof meta.salesMapStoragePath === "string" ? meta.salesMapStoragePath : "";
+            if (mapPath) {
+              const copied = await copyReportPhoto(mapPath, record.id);
+              if (copied) {
+                meta.salesMapUrl = copied.url;
+                meta.salesMapStoragePath = copied.storagePath;
+              } else {
+                delete meta.salesMapStoragePath;
+              }
+            }
+            next.reportMeta = meta as ReportExtras["reportMeta"];
+          }
+          return next;
+        };
+
         try {
-          await this.saveReportExtras(record.id, cleanExtras);
+          const isolatedExtras = await cloneExtrasPhotos(cleanExtras);
+          await this.saveReportExtras(record.id, isolatedExtras);
         } catch (extrasErr) {
-          // Row exists; report draft may need re-save from the UI
           console.warn("[duplicate] form copied; report_extras update failed", extrasErr);
-        }
-      }
-      emit();
-      return record;
-    }
-
-    // 3) Payload too large (common with embedded photo data URLs) → retry without extras, then slim update
-    if (
-      error &&
-      /too large|payload|value too long|json|413|54000|22001/i.test(
-        `${error.message || ""} ${error.code || ""} ${error.details || ""}`,
-      )
-    ) {
-      const bare = await tryInsert(null);
-      if (bare.error) {
-        throw new Error(formatDbError(bare.error));
-      }
-      const record = rowToRecord(bare.data as DbRow);
-      if (cleanExtras) {
-        try {
-          await this.saveReportExtras(record.id, cleanExtras);
-        } catch {
-          // Still return the new job; narrative/sales can be re-saved from source workflow
         }
       }
       emit();
@@ -515,41 +547,32 @@ async save(id: string, values: InspectionValues): Promise<void> {
   },
 
   async saveReportExtras(id: string, extras: ReportExtras): Promise<void> {
+    if (!extras || typeof extras !== "object") return;
     await ensureFreshSession();
-    const stored = (await this.getReportExtras(id)) ?? {};
-    const next: ReportExtras = { ...stored, ...extras };
-    const storedNarrative = (stored.narrative ?? {}) as Record<string, string>;
-    const incomingNarrative = (extras.narrative ?? {}) as Record<string, string>;
-    next.narrative = { ...storedNarrative, ...incomingNarrative };
-    Object.keys(storedNarrative).forEach((key) => {
-      if (!String(incomingNarrative[key] ?? "").trim() && String(storedNarrative[key] ?? "").trim()) {
-        next.narrative = { ...(next.narrative as object), [key]: storedNarrative[key] };
-      }
-    });
-    if ((!extras.sales || extras.sales.length === 0) && stored.sales && stored.sales.length > 0) next.sales = stored.sales;
-    if ((!extras.photos || extras.photos.length === 0) && stored.photos && stored.photos.length > 0) next.photos = stored.photos;
-    const storedMeta = (stored.reportMeta ?? {}) as Record<string, unknown>;
-    const incomingMeta = (extras.reportMeta ?? {}) as Record<string, unknown>;
-    const meta = { ...storedMeta, ...incomingMeta };
-    ["valueAmount", "valueDate", "inspectionDate", "valuerName", "firmName"].forEach((key) => {
-      if (!String(incomingMeta[key] ?? "").trim() && String(storedMeta[key] ?? "").trim()) meta[key] = storedMeta[key];
-    });
-    if (!incomingMeta.manualNarrative && storedMeta.manualNarrative) meta.manualNarrative = storedMeta.manualNarrative;
-    if (
-      (!Array.isArray(incomingMeta.reportReferences) || incomingMeta.reportReferences.length === 0) &&
-      Array.isArray(storedMeta.reportReferences) &&
-      storedMeta.reportReferences.length > 0
-    ) {
-      meta.reportReferences = storedMeta.reportReferences;
-    }
-    next.reportMeta = meta;
-    const { error } = await supabase
+    // Preserve top-level sections omitted by partial callers (e.g. photo-only updates),
+    // while honouring intentional clears/deletes for every section explicitly passed.
+    const needsMerge =
+      extras.narrative === undefined ||
+      extras.photos === undefined ||
+      extras.sales === undefined ||
+      extras.reportMeta === undefined;
+    const stored = needsMerge ? (await this.getReportExtras(id)) ?? {} : {};
+    const definedExtras: ReportExtras = {};
+    if (extras.narrative !== undefined) definedExtras.narrative = extras.narrative;
+    if (extras.photos !== undefined) definedExtras.photos = extras.photos;
+    if (extras.sales !== undefined) definedExtras.sales = extras.sales;
+    if (extras.reportMeta !== undefined) definedExtras.reportMeta = extras.reportMeta;
+    const next = sanitizeJsonValue<ReportExtras>({ ...stored, ...definedExtras });
+
+    const { data, error } = await supabase
       .from("inspections")
       .update({
         report_extras: next,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", id);
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
     if (error) {
       const msg = error.message || "Failed to save report draft";
       if (/jwt|expired|session|not authorized|401|403/i.test(msg)) {
@@ -564,6 +587,11 @@ async save(id: string, values: InspectionValues): Promise<void> {
         );
       }
       throw error;
+    }
+    if (!data) {
+      throw new Error(
+        "Report draft was not saved (inspection not found or blocked by permissions). Please sign in again and retry.",
+      );
     }
     emit();
   },
@@ -624,7 +652,8 @@ async save(id: string, values: InspectionValues): Promise<void> {
       return { ok: false, lock: existing, readOnly: true };
     }
 
-    const { error } = await supabase
+    const staleCutoff = new Date(Date.now() - EDIT_LOCK_STALE_MS).toISOString();
+    let query = supabase
       .from("inspections")
       .update({
         edit_lock_device_id: deviceId,
@@ -632,12 +661,23 @@ async save(id: string, values: InspectionValues): Promise<void> {
         edit_lock_at: now,
       })
       .eq("id", id);
+    if (!opts?.force) {
+      query = query.or(
+        `edit_lock_device_id.is.null,edit_lock_device_id.eq.${deviceId},edit_lock_at.lt.${staleCutoff}`,
+      );
+    }
+    const { data, error } = await query.select("edit_lock_device_id").maybeSingle();
 
     if (error) {
       if (/edit_lock_|column/i.test(error.message)) {
         return { ok: true, lock: null, readOnly: false, setupRequired: true };
       }
       throw error;
+    }
+
+    if (!data && !opts?.force) {
+      const winner = await this.getEditLock(id);
+      return { ok: false, lock: winner, readOnly: true };
     }
 
     return {

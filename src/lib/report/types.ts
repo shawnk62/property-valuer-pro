@@ -299,8 +299,12 @@ export interface ComparableSale {
   /** Market rent / NOI used to calculate yield. */
   marketRent?: string;
   saleYield?: string;
+  /** Single stored auto-calculated yield from salePrice and stored net income. */
+  saleYieldCalculated?: string;
   /** When true, saleYield is a manual override and is not recalculated. */
   saleYieldManual?: boolean;
+  /** Required short note explaining any manual yield override. */
+  saleYieldOverrideNote?: string;
   proximity?: string;
   /** URAR: Data Source(s). */
   dataSource?: string;
@@ -658,10 +662,18 @@ export interface ReportMeta {
     landArea?: string;
     landRate?: string;
     landValue?: string;
-    mainBuilding?: Array<{ name: string; area?: string; rate?: string; depreciation?: string; nominal?: string }>;
-    ancillary?: Array<{ name: string; area?: string; rate?: string; depreciation?: string; nominal?: string }>;
+    mainBuilding?: Array<{ name: string; area?: string; rate?: string; depreciation?: string; nominal?: string; overrideValue?: string }>;
+    ancillary?: Array<{ name: string; area?: string; rate?: string; depreciation?: string; nominal?: string; overrideValue?: string }>;
     adoptedValue?: string;
     notes?: string;
+    /** Generated usable-space summary table shown before summation; overrides stored separately. */
+    usableSpace?: {
+      deleted?: boolean;
+      manual?: boolean;
+      rows?: Array<{ id: string; category: string; area: string; notes?: string }>;
+    };
+    /** Generated land-value conclusion from vacant land sales; overrides stored separately. */
+    landValueConclusion?: GeneratedBlockState;
   };
   /** Lease evidence comparables for commercial / industrial. */
   ciLeaseComps?: Array<{
@@ -804,6 +816,49 @@ export interface ReportMeta {
      */
     omitFromReport?: boolean;
   }>;
+  /** Generated capitalisation-rate justification paragraph after sales evidence. */
+  capRateJustification?: GeneratedBlockState;
+  /** Generated adopted metrics summary table after sales and leasing evidence. */
+  adoptedMetrics?: AdoptedMetricsState;
+  /** Executive summary compact key metrics table overrides/delete state. */
+  executiveKeyMetrics?: {
+    deleted?: boolean;
+    overrides?: Partial<Record<ExecutiveMetricKey, string>>;
+  };
+  /** Editable override/delete state for the standard title-particulars assumption sentence. */
+  titleAssumption?: GeneratedBlockState;
+}
+
+/** Separate override/accept/delete state for auto-generated narrative blocks. */
+export interface GeneratedBlockState {
+  text?: string;
+  manual?: boolean;
+  accepted?: boolean;
+  deleted?: boolean;
+}
+
+export type ExecutiveMetricKey =
+  | "passingIncome"
+  | "marketIncome"
+  | "adoptedYield"
+  | "ratePerSqmGla"
+  | "landRate";
+
+export type AdoptedMetricKey =
+  | "netRentPerM2"
+  | "landValuePerM2"
+  | "buildingValuePerM2"
+  | "capitalisationRate";
+
+export interface AdoptedMetricsOverride {
+  range?: string;
+  adopted?: string;
+  notes?: string;
+}
+
+export interface AdoptedMetricsState {
+  deleted?: boolean;
+  overrides?: Partial<Record<AdoptedMetricKey, AdoptedMetricsOverride>>;
 }
 
 export interface ReportDraft {

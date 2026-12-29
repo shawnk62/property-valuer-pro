@@ -39,7 +39,7 @@ export const BOILERPLATE = {
     "Assumptions are a necessary part of this report. The valuation has been carried out on the basis that I am not engaged to conduct all possible investigations in relation to the property and that the client has disclosed all relevant and known information. The valuation assumes that the property complies with all statutory requirements with respect to Health, Building and Fire Safety Regulations. I have not tested any services at the property. A full schedule of limitations is attached and forms part of this Report.",
 
   townPlanningConsent:
-    'The current use of the property is an "As of Right" use under the zoning as set out in the Sunshine Coast Plan.',
+    'The current use of the property is an "As of Right" use under the zoning set out in the applicable local planning scheme.',
 
   neighbourhoodDefault: "This is predominantly a single unit residential area.",
 
@@ -50,7 +50,7 @@ export const BOILERPLATE = {
     "Our assessment of the condition of the improvements was based on visual inspection. No liability is assumed for the soundness of the structure since no engineering tests were made in the buildings etc. It must be clearly understood this report is a valuation report and not a structural survey.",
 
   developmentPotential:
-    "The highest and best use of the property is its current use as a single unit residence.",
+    "The highest and best use of the property is its current use in accordance with its existing zoning and approvals.",
 
   contaminatedLand: "I am not aware of any contamination of the land.",
 
@@ -88,7 +88,7 @@ export const BOILERPLATE = {
     "are taken into consideration.",
 
   addedValue:
-    'The principal of "added value of improvements" has been applied. This principal dictates that cost does not necessarily equal value.',
+    'The principle of "added value of improvements" has been applied. This principle dictates that cost does not necessarily equal value.',
 
   remarksDefault:
     "I recommend that a structural survey and pest inspection be obtained from suitably qualified professionals.",
@@ -107,7 +107,7 @@ export const BOILERPLATE = {
     "That a comprehensive test of soils on the land would not reveal contamination by poison or other residues which could affect the utility of the property.",
     "That a comprehensive ground test does not reveal poor foundation conditions or the impact of drainage, sewerage, gas, electricity or other services, ducts, pipes, drains or other structures that would require substantial additional expense for the construction or extension of buildings.",
     "That there are no orders of compulsory acquisition for the whole or part of the property currently issued by any Government Authority.",
-    "This valuation has been undertaken without a Title search and therefore no Title defects — easements or other — have been considered in determining the value. Should a Title search reveal easements or other Title encumbrance, other than mortgage, the Valuer reserves the right to adjust this valuation.",
+    "Unless a current Title search is annexed to this report, this valuation assumes there are no unknown Title defects, easements, encumbrances or restrictions that would adversely affect value. Should a Title search reveal any undisclosed easement or other Title encumbrance (other than a mortgage), the Valuer reserves the right to adjust this valuation.",
     "This valuation assumes that all structural improvements have been erected within the Title boundaries. The Valuer reserves the right to adjust this valuation should a detailed survey reveal encroachment of the improvements on to another lot or encroachments of other improvements on to the subject lot.",
     "A Flood Search has not been undertaken. Should a formal search indicate that the property has been or is likely to be affected by flood the Valuer reserves the right to adjust this valuation.",
     "It is unlikely that asbestos materials were used in the construction of this building. A suitably qualified expert should be appointed to provide advice if the improvements are to be modified, demolished or removed.",

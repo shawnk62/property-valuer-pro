@@ -1,4 +1,5 @@
 import type { ReportDraftController } from "@/hooks/useReportDraft";
+import { ExecutiveKeyMetricsEditor, TitleAssumptionEditor } from "@/components/report/GeneratedReportBlocks";
 import { PROP_ASSIGNMENT_OPTIONS } from "@/lib/inspection/schema";
 import { pick } from "@/lib/report/schema";
 import { resolveValuerProfile } from "@/lib/report/valuerProfiles";
@@ -192,7 +193,9 @@ export function SubjectSection({ controller }: { controller: ReportDraftControll
         </div>
       </section>
 
-      <FactTable title="Property identification" rows={pick(values, IDENTITY_FIELDS)} />
+      <ExecutiveKeyMetricsEditor values={values} meta={reportMeta} onMeta={setMeta} />
+            <FactTable title="Property identification" rows={pick(values, IDENTITY_FIELDS)} />
+      <TitleAssumptionEditor meta={reportMeta} onMeta={setMeta} />
       <FactTable title="Site and planning" rows={pick(values, SITE_FIELDS)} />
       <section className="rounded-md border border-border bg-card p-4">
         <h3 className="text-sm font-semibold text-foreground">Zoning precinct and purpose</h3>

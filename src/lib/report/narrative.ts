@@ -6,9 +6,11 @@ import {
   isVacantLand,
 } from "@/lib/inspection/visibility";
 import { BOILERPLATE } from "./boilerplate";
+import { buildFourPartHighestBestUse } from "./reportGenerators";
 import { displayValue, formatSiteDimensions, hasValue, joinValues } from "./schema";
 import type { InspectionValues, ReportNarrative } from "./types";
 import { australianiseSpelling } from "./australianEnglish";
+import { areaBasisPhrase } from "./areaBasis";
 import { zoningPurposeSentence } from "./parsePlanningExtract";
 import { buildRiskAnalysis } from "./propertyRiskRatings";
 import { purposeOfValuation } from "./reportTypes";
@@ -122,13 +124,14 @@ function commercialBuildingBrief(values: InspectionValues): string {
   const occ = v(values, "comm_occupancy");
   const park = v(values, "comm_parking");
   const rent = v(values, "comm_passing_rent");
+  const basisPhrase = areaBasisPhrase(values);
   return [
     sentence([
       "The subject comprises",
       subtype ? subtype.split(":")[0].toLowerCase() : "commercial premises",
       structure && `of ${structure.toLowerCase()} construction`,
-      nla && `with a net lettable area of approximately ${nla} m²`,
-      !nla && gba && `with a gross building area of approximately ${gba} m²`,
+      nla && `with a ${basisPhrase} of approximately ${nla} m²`,
+      !nla && gba && `with a ${basisPhrase} of approximately ${gba} m²`,
     ]),
     sentence([
       occ && `Occupancy is recorded as ${occ.toLowerCase()}`,
@@ -576,7 +579,7 @@ function buildMurraySalesCommentary(
   const p2 = isVacantLand(values)
     ? `There is some variation between the subject property and the sales evidence properties considering (yet not limited to) attributes such as site area and usable area, frontage, shape and position, topography, locational factors including suburb, zoning and overlays, services available to the boundary, flood status, access and any encumbrances. The Valuer has made allowance for these variations whilst undertaking sales analysis via the Direct Comparison Approach.`
     : comm
-      ? `There is some variation between the subject property and the sales evidence properties considering (yet not limited to) attributes such as net lettable area, gross building area, occupancy and lease terms, parking, shopfront and loading access, construction, locational factors including suburb and exposure, zoning and overlays, and flood status. The Valuer has made allowance for these variations whilst undertaking sales analysis via the Direct Comparison Approach.`
+      ? `There is some variation between the subject property and the sales evidence properties considering (yet not limited to) attributes such as gross lettable area (GLA), occupancy and lease terms, parking, shopfront and loading access, construction, locational factors including suburb and exposure, zoning and overlays, and flood status. The Valuer has made allowance for these variations whilst undertaking sales analysis via the Direct Comparison Approach.`
       : `There is some variation between the subject property and the sales evidence properties considering (yet not limited to) attributes such as accommodation layout (namely number of bedrooms and bathrooms), locational factors including suburb, total internal floor area, outdoor area, style of dwelling (lowset, highset etcetera), aspect and outlook, age of construction, fit-out specification (type and quality of finishes including renovation/refurbishment status), presentation (internal and external), ancillary (ground) improvements, car accommodation (number of spaces and configuration), dual living status, flood status (including type of flood and extent), etcetera. The Valuer has made allowance for these variations whilst undertaking sales analysis via the Direct Comparison Approach.`;
 
   const p3 = `Sales ${salesRange} in Section 9 above all recorded 'normal arm's length' transactions and were sold inside of 6 months previous to the date of valuation. They are appropriate for comparative analysis in order to ascertain the ${valueKind} of the subject property.`;
@@ -1189,26 +1192,7 @@ function vacantDevelopmentUse(values: InspectionValues): string {
 }
 
 function buildHighestBestUse(values: InspectionValues): string {
-  const definition = BOILERPLATE.highestAndBestUse;
-  const asImproved = v(values, "prop_hbu");
-  const zoning = v(values, "prop_zoning");
-  const zoneTail = zoning
-    ? `in accordance with the current ${zoning} zoning`
-    : "in accordance with the current town planning scheme";
-
-  let conclusion = "";
-  if (isVacantLand(values)) {
-    const use = vacantDevelopmentUse(values);
-    conclusion = /^the highest and best use/i.test(use)
-      ? sentence([use])
-      : sentence(["The highest and best use of the property is for", use, zoneTail]);
-  } else if (asImproved && !/^yes$/i.test(asImproved) && !/^no$/i.test(asImproved)) {
-    conclusion = sentence(["The highest and best use of the property is", asImproved]);
-  } else {
-    conclusion = BOILERPLATE.developmentPotential;
-  }
-
-  return [definition, conclusion].filter(Boolean).join("\n\n");
+  return buildFourPartHighestBestUse(values);
 }
 
 
@@ -1274,7 +1258,7 @@ function overlayIds(values: InspectionValues): string[] {
 }
 
 function buildRelianceTerms(values: InspectionValues): string {
-  const party = v(values, "instr_from_name") || v(values, "prop_owner") || "the instructing party";
+  const party = v(values, "instr_from_name") || "the instructing party";
   const purpose =
     v(values, "prop_purpose") ||
     "to assess the market value of the property for the stated purpose";
@@ -1423,7 +1407,7 @@ export function generateNarrative(
     marketReconciliation: "",
     incomeReconciliation: "",
     costReconciliation: "",
-    disclaimer: v(values, "exam_limitations") || buildRelianceTerms(values),
+    disclaimer: v(values, "exam_limitations"),
     assumptions: v(values, "exam_assumptions"),
     occupancyOutgoings: "",
     swotAnalysis: "",

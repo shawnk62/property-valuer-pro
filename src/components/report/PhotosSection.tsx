@@ -342,7 +342,7 @@ export function PhotosSection({ controller }: { controller: ReportDraftControlle
       try {
         const existingPath = photos.find((p) => p.id === opts.replaceId)?.storagePath;
         if (existingPath) {
-          await deleteReportPhoto(existingPath);
+          await deleteReportPhoto(existingPath, inspectionId);
         }
         const { url, storagePath } = await uploadReportPhoto({
           inspectionId,
@@ -403,7 +403,7 @@ export function PhotosSection({ controller }: { controller: ReportDraftControlle
     const label = photo.caption?.trim() || "this photo";
     if (!confirmDelete(label)) return;
     try {
-      await deleteReportPhoto(photo.storagePath);
+      await deleteReportPhoto(photo.storagePath, inspectionId);
     } catch {
       // ignore
     }

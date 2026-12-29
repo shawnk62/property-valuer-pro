@@ -7,6 +7,7 @@ import { cleanSaleProse, formatSalePrice } from "@/lib/report/salesRelativity";
 import { printedSaleComment } from "@/lib/report/sourceNotes";
 import { formatNarrativeDateOr } from "@/lib/report/dates";
 import type { ComparableSale } from "@/lib/report/types";
+import { resolveSaleYield } from "@/lib/report/reportGenerators";
 
 const HEADERS = [
   "No.",
@@ -53,11 +54,12 @@ function commercialMetrics(sale: ComparableSale, landRate: string): string[] {
   const price = Number(String(sale.salePrice ?? "").replace(/[^0-9.]/g, ""));
   const nla = Number(String(sale.gla ?? "").replace(/[^0-9.]/g, ""));
   if (Number.isFinite(price) && price > 0 && Number.isFinite(nla) && nla > 0) {
-    parts.push(`NLA $${Math.round(price / nla).toLocaleString("en-AU")}/m²`);
+    parts.push(`GLA $${Math.round(price / nla).toLocaleString("en-AU")}/m²`);
   }
   if (sale.passingRent?.trim()) parts.push(`Passing ${sale.passingRent.trim()}`);
   if (sale.marketRent?.trim()) parts.push(`Market ${sale.marketRent.trim()}`);
-  if (sale.saleYield?.trim()) parts.push(`Yield ${sale.saleYield.trim()}${sale.saleYield.includes("%") ? "" : "%"}`);
+  const resolvedYield = resolveSaleYield(sale).valueWithBasis;
+  if (resolvedYield) parts.push(`Yield ${resolvedYield}`);
   return parts;
 }
 

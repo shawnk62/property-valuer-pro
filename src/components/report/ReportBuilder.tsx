@@ -13,6 +13,7 @@ import { SalesSection } from "@/components/report/SalesSection";
 import { SubjectSection } from "@/components/report/SubjectSection";
 import { FinalReconciliationSection } from "@/components/report/FinalReconciliationSection";
 import { costApproachCalc, finalValueReasonStarter, marketApproachCalc } from "@/lib/report/commercialCalculations";
+import { getSalesMissingYieldOverrideNote } from "@/lib/report/reportGenerators";
 import { EditLockBanner } from "@/components/EditLockBanner";
 import { useEditLock } from "@/hooks/useEditLock";
 import { useReportDraft } from "@/hooks/useReportDraft";
@@ -23,7 +24,36 @@ import { fillExamTocPages } from "@/lib/report/tocPages";
 import { isShawnReportAssignment } from "@/lib/narrative/neighbourhoodAssist";
 import { SHAWN_EXAM_STYLE } from "@/lib/report/shawnExamStyle";
 import { getReportTypeConfig, isShawnExamType } from "@/lib/report/reportTypes";
-import type { ReportMeta } from "@/lib/report/types";
+import { resolveValuerProfile } from "@/lib/report/valuerProfiles";
+import type { ReportDraft, ReportMeta } from "@/lib/report/types";
+
+/**
+ * Valuation company name printed in the bottom-left page margin.
+ * Mirrors the company name each report style prints on its cover / signature.
+ */
+function printedValuationCompany(draft: ReportDraft): string {
+  const assignment = get(draft.values, "prop_assignment");
+  if (isShawnExamType(getReportTypeConfig(assignment).id) || /shawn/i.test(assignment)) {
+    return SHAWN_EXAM_STYLE.firmName;
+  }
+  const profile = resolveValuerProfile(assignment);
+  if (profile.id === "phil" || profile.id === "murray") return profile.firm;
+  return (
+    (draft.reportMeta.firmName || "").trim() ||
+    get(draft.values, "insp_firm").trim() ||
+    profile.firm
+  );
+}
+
+/** Quote text as a CSS string literal (for generated content in @page margin boxes). */
+function cssStringLiteral(value: string): string {
+  const escaped = value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n\f]+/g, " ")
+    .replace(/</g, "\\3c ");
+  return '"' + escaped + '"';
+}
 
 function ValuersPanel({
   meta,
@@ -189,7 +219,31 @@ export function ReportBuilder({ inspectionId }: { inspectionId: string }) {
     return () => window.clearTimeout(t);
   }, [tab, draft]);
 
+  // Company name for the printed bottom-left margin box when printing via the browser (Ctrl/Cmd+P).
+  const printCompany = loaded ? printedValuationCompany(draft) : "";
+  useEffect(() => {
+    if (!loaded) return;
+    const root = document.documentElement;
+    root.style.setProperty("--print-company", cssStringLiteral(printCompany));
+    return () => {
+      root.style.removeProperty("--print-company");
+    };
+  }, [loaded, printCompany]);
+
+  const missingYieldNotes = getSalesMissingYieldOverrideNote(draft.sales, draft.reportMeta.ciLeaseComps);
+
+  function blockIfMissingYieldOverrideNote(actionLabel: string): boolean {
+    const missing = getSalesMissingYieldOverrideNote(controller.draft.sales, controller.draft.reportMeta.ciLeaseComps);
+    if (missing.length === 0) return false;
+    const list = missing.map((m) => `Sale ${m.index} (${m.address})`).join(", ");
+    toast.error(
+      `Manual yield override requires a short note before ${actionLabel}: ${list}. Add a note in the Sales tab or reset to the calculated yield.`,
+    );
+    return true;
+  }
+
   async function handleDownloadWord() {
+    if (blockIfMissingYieldOverrideNote("exporting to Word")) return;
     setDownloading(true);
     try {
       try {
@@ -215,6 +269,7 @@ export function ReportBuilder({ inspectionId }: { inspectionId: string }) {
    * and the sheet opens without a Save-as-PDF destination.
    */
   function handleDownloadPdf() {
+    if (blockIfMissingYieldOverrideNote("printing or exporting PDF")) return;
     const sheet = document.getElementById("report-preview-sheet");
     if (!sheet) {
       toast.error("Report preview is not ready. Open the Preview tab and try again.");
@@ -235,12 +290,25 @@ export function ReportBuilder({ inspectionId }: { inspectionId: string }) {
 
     const pageStyle = document.createElement("style");
     pageStyle.setAttribute("data-ppv-page-numbers", "1");
+    const companyLiteral = cssStringLiteral(printedValuationCompany(draft));
     pageStyle.textContent = `
       @page {
         size: A4 portrait;
         margin: 14mm 12mm 18mm 12mm;
+        @top-left {
+          content: "";
+        }
+        @top-right {
+          content: "";
+        }
         @bottom-left {
-          content: counter(page);
+          content: ${companyLiteral};
+          font-family: Arial, Helvetica, sans-serif;
+          font-size: 10pt;
+          color: #000;
+        }
+        @bottom-right {
+          content: "Page " counter(page);
           font-family: Arial, Helvetica, sans-serif;
           font-size: 10pt;
           color: #000;

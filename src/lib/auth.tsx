@@ -15,7 +15,7 @@ type AuthState = {
   session: Session | null;
   loading: boolean;
   signInWithPassword: (email: string, password: string) => Promise<void>;
-  signUpWithPassword: (email: string, password: string) => Promise<void>;
+  signUpWithPassword: (email: string, password: string) => Promise<{ hasSession: boolean }>;
   signOut: () => Promise<void>;
 };
 
@@ -86,8 +86,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signUpWithPassword = useCallback(async (email: string, password: string) => {
-    const { error } = await supabase.auth.signUp({ email, password });
+    const { data, error } = await supabase.auth.signUp({ email, password });
     if (error) throw error;
+    return { hasSession: Boolean(data.session) };
   }, []);
 
   const signOut = useCallback(async () => {

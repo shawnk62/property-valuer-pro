@@ -6,6 +6,7 @@ import { ADJUSTMENT_FEATURES, computeSaleAdjustmentTotals, formatMoney, formatPc
 import { getReportTypeConfig } from "./reportTypes";
 import { relativityPhrase } from "./salesRelativity";
 import type { ComparableSale, InspectionValues, ReportMeta } from "./types";
+import { findLinkedLeaseForSale, resolveSaleYield } from "./reportGenerators";
 
 const AUTO_KEY = "pvp-auto-sale-narratives-v1";
 
@@ -146,7 +147,11 @@ Address: ${sale.address || "(not stated)"}
 Sale date: ${sale.saleDate || "(not stated)"}
 Sale price: ${sale.salePrice || "(not stated)"}
 Land area: ${sale.landArea || "(not stated)"}
-${sale.gla ? `Living area: ${sale.gla}` : ""}
+${sale.gla ? `${Boolean(String(values["prop_type_commercial"] ?? "").trim() || String(values["prop_type_industrial"] ?? "").trim()) ? "GLA" : "Living area"}: ${sale.gla}` : ""}
+${(() => {
+    const ry = resolveSaleYield(sale, findLinkedLeaseForSale(sale, meta.ciLeaseComps));
+    return ry.value ? `Indicated yield (stored single source of truth — use this exact figure if referencing yield): ${ry.valueWithBasis || ry.value}` : "";
+  })()}
 ${sale.comments?.trim() && reportType.id !== "shawn-exam" ? `CSV / user notes: ${sale.comments.trim()}` : ""}
 ${reportType.id === "shawn-exam"
   ? "Do not use in-house working notes or source notes. They are internal and must not be quoted, paraphrased, or cited."

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -21,9 +21,11 @@ function LoginScreen() {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [busy, setBusy] = useState(false);
 
-  if (!loading && user) {
-    void navigate({ to: "/" });
-  }
+  useEffect(() => {
+    if (!loading && user) {
+      void navigate({ to: "/" });
+    }
+  }, [loading, user, navigate]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,12 +34,17 @@ function LoginScreen() {
       if (mode === "signin") {
         await signInWithPassword(email.trim(), password);
         toast.success("Signed in");
+        void navigate({ to: "/" });
       } else {
-        await signUpWithPassword(email.trim(), password);
-        toast.success("Account created. You can sign in now.");
-        setMode("signin");
+        const { hasSession } = await signUpWithPassword(email.trim(), password);
+        if (hasSession) {
+          toast.success("Account created");
+          void navigate({ to: "/" });
+        } else {
+          toast.success("Account created. Check your email to confirm your account, then sign in.");
+          setMode("signin");
+        }
       }
-      void navigate({ to: "/" });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Authentication failed");
     } finally {

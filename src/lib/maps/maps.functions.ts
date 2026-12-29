@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { requireSupabaseAuth } from "@/lib/supabase-auth-middleware";
 import { z } from "zod";
 
 function geocodeVariants(address: string): string[] {
@@ -31,6 +32,7 @@ const GeocodeInput = z.object({
 });
 
 export const geocodeGoogleAddresses = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => GeocodeInput.parse(input))
   .handler(async ({ data }) => {
     const results: Array<{
@@ -80,6 +82,7 @@ export const geocodeGoogleAddresses = createServerFn({ method: "POST" })
   });
 
 export const fetchGoogleStaticMap = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => Input.parse(input))
   .handler(async ({ data }) => {
     const params = new URLSearchParams({
@@ -151,6 +154,7 @@ function mapNewPlaces(places: NewPlace[] | undefined, limit: number): PlaceHit[]
 }
 
 export const fetchNearbyAmenities = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => NearbyInput.parse(input))
   .handler(async ({ data }) => {
     const types = [
@@ -230,6 +234,7 @@ const TextSearchInput = z.object({
 });
 
 export const fetchPlaceTextSearch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => TextSearchInput.parse(input))
   .handler(async ({ data }) => {
     const body: Record<string, unknown> = { textQuery: data.query };
@@ -271,6 +276,7 @@ type RouteStep = {
 
 /** Driving distance to the nearest freeway or motorway on-ramp, from Routes steps. */
 export const fetchNearestMotorwayAccess = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => MotorwayInput.parse(input))
   .handler(async ({ data }) => {
     const key = data.apiKey.trim();

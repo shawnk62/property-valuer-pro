@@ -330,7 +330,7 @@ export function InspectionPhotosPanel({
     if (!confirmDelete(label)) return;
     try {
       if (photo.storagePath) {
-        await deleteReportPhoto(photo.storagePath).catch(() => undefined);
+        await deleteReportPhoto(photo.storagePath, inspectionId).catch(() => undefined);
       }
       if (photo.localBlobKey) await deletePhotoBlob(photo.localBlobKey);
       const next = photos.filter((p) => p.id !== photo.id);

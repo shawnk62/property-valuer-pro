@@ -734,10 +734,28 @@ Do not repeat the heading.`,
         system: BASE_RULES + styleGuide(type),
         prompt: `Write the Highest and Best Use section for a ${type} valuation report.
 
-Start with the API definition in substance (physically possible, legally permissible, financially feasible, appropriately justified, highest value). Then state the highest and best use of THIS subject from the inspection data only.
+Start with the API definition in substance, followed by a concise four-part statement with these exact four short paragraphs drawn ONLY from the recorded inspection and market data:
+1. Physically possible: site area, shape/topography and existing improvements (or vacant land).
+2. Legally permissible: recorded zoning, planning scheme/LGA, and any recorded overlays/constraints (flood, bushfire, heritage, acid sulfate, easements).
+3. Financially feasible: recorded occupancy, rent/market indicators and local demand (do not invent figures).
+4. Maximally productive: state the highest and best use conclusion for THIS subject property.
 
 Inspection data:
 Zoning: ${formatValueLine("Zoning", values["prop_zoning"]) || "not recorded"}
+LGA / Planning scheme: ${formatValueLine("LGA", values["prop_lga"]) || "not recorded"}
+Site area: ${formatValueLine("Site area", values["prop_usable_sitearea"] || values["prop_sitearea"]) || "not recorded"}
+Shape / Topography: ${[formatValueLine("Shape", values["prop_shape"]), formatValueLine("Topography", values["prop_topography"] || values["prop_slope"])].filter(Boolean).join("; ") || "not recorded"}
+Overlays: ${[
+          formatValueLine("Flood", values["prop_flood"]),
+          formatValueLine("Bushfire", values["prop_bushfire"]),
+          formatValueLine("Heritage", values["prop_heritage"]),
+          formatValueLine("Acid sulfate", values["prop_acid_sulfate"]),
+          formatValueLine("Overlays", values["prop_overlays"]),
+          formatValueLine("Easements", values["prop_easements"]),
+        ]
+          .filter(Boolean)
+          .join("; ") || "none recorded"}
+Occupancy / Rent: ${[formatValueLine("Occupancy", values["comm_occupancy"]), formatValueLine("Passing rent", values["comm_passing_rent"])].filter(Boolean).join("; ") || "not recorded"}
 HBU (improved): ${formatValueLine("HBU", values["prop_hbu"]) || "not recorded"}
 HBU as vacant: ${formatValueLine("HBU vacant", values["prop_hbu_vacant"]) || "not recorded"}
 HBU vacant notes: ${formatValueLine("HBU notes", values["prop_hbu_vacant_notes"]) || "none"}
@@ -751,11 +769,11 @@ Property type: ${[
           .filter(Boolean)
           .join("; ") || "not recorded"}
 
-If the subject is vacant land, the second paragraph must follow:
+If the subject is vacant land, conclude the Maximally productive paragraph with:
 "The highest and best use of the property is for development as a single unit dwelling in accordance with the current {ZONING} zoning."
 Change only the use to match the recorded type (commercial, industrial, rural residential, or primary production). Use the actual zoning name. Do not write "as vacant land".
 If zoning is missing, write "in accordance with the current town planning scheme".
-Two short paragraphs. Do not invent facts.`,
+Keep each part short (1–2 sentences). Do not invent facts.`,
       };
     case "riskAnalysis":
       return {
@@ -781,7 +799,6 @@ Rules:
 - Explain the rating from the official criteria and only recorded facts (flood, overlays, title, condition, vacant land).
 - Do not invent market statistics or overlay names.
 - Flood commentary must be a complete sentence and must name the flood layer actually checked.
-- If an overlay affects the subject, add one sentence on what a mortgagee would do about that overlay.
 - Omit a heading when no score and no comment are recorded. Do not write "no rating was selected".
 - If vacant land is recorded, treat Improvements as vacant-land risk, not a dwelling.
 - Do not write percentages.`,

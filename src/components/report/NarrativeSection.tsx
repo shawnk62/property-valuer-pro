@@ -4,6 +4,11 @@ import { flushSync } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { PausedTextarea } from "@/components/report/PausedTextarea";
+import {
+  buildFourPartHighestBestUse,
+  buildPurposeAndReliance,
+  buildStandardAssumptions,
+} from "@/lib/report/reportGenerators";
 import type { ReportDraftController } from "@/hooks/useReportDraft";
 import {
   completePrompt,
@@ -1814,10 +1819,23 @@ export function NarrativeSection({ controller }: { controller: ReportDraftContro
         const blockLabel = printedNumber
           ? `${printedNumber} ${block.label.replace(/^\d+(?:\.\d+)*\s*/, "")}`
           : block.label;
-        const blockText =
+        const rawStoredText =
           block.key === "remarks"
             ? localRemarks
             : String(draft.narrative[block.key] ?? "");
+        const autoReliance =
+          block.key === "disclaimer"
+            ? buildPurposeAndReliance(draft.values, draft.reportMeta)
+            : null;
+        const isBlockPrinted = narrativePrints(draft.reportMeta, block.key, draft.values);
+        const blockText =
+          rawStoredText.trim()
+            ? rawStoredText
+            : block.key === "disclaimer" && isBlockPrinted
+              ? String(draft.values["exam_limitations"] ?? "").trim() || (autoReliance?.text ?? "")
+              : block.key === "assumptions" && isBlockPrinted
+                ? String(draft.values["exam_assumptions"] ?? "").trim() || buildStandardAssumptions()
+                : rawStoredText;
         return (
         <Fragment key={block.key}>
         {shawnExam && block.key === "valuationApproach" ? (
@@ -1852,6 +1870,157 @@ export function NarrativeSection({ controller }: { controller: ReportDraftContro
                   setNarrative({ [block.key]: next });
                 }}
               />
+              {block.key === "highestBestUse" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // Preserve existing Highest and Best Use text (including valuer edits)
+                      // unless the valuer explicitly confirms replacement.
+                      if (
+                        blockText.trim()
+                        && !window.confirm(
+                          "This Highest and Best Use block already has text. Replace it with the generated 4-part statement?",
+                        )
+                      ) {
+                        toast.message("Existing Highest and Best Use text kept.");
+                        return;
+                      }
+                      const generated = buildFourPartHighestBestUse(draft.values, draft.reportMeta, draft.narrative);
+                      setNarrative({ highestBestUse: generated });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), highestBestUse: false },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), highestBestUse: true },
+                      });
+                    }}
+                    className="rounded-md border border-input bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                    title="Generate 4-part Highest and Best Use statement from entered zoning, overlays and market data"
+                  >
+                    Generate 4-part HBU
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (blockText.trim()) setNarrative({ highestBestUse: blockText });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), highestBestUse: true },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), highestBestUse: true },
+                      });
+                    }}
+                    className="rounded-md border border-emerald-600/40 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100"
+                    title="Accept and preserve this Highest and Best Use text"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNarrative({ highestBestUse: "" });
+                      setMeta({
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), highestBestUse: false },
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), highestBestUse: true },
+                      });
+                    }}
+                    className="rounded-md border border-destructive/40 bg-card px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                    title="Delete and omit Highest and Best Use without affecting any other section"
+                  >
+                    Delete
+                  </button>
+                </>
+              ) : null}
+              {block.key === "disclaimer" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = buildPurposeAndReliance(draft.values, draft.reportMeta);
+                      setNarrative({ disclaimer: res.text });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), disclaimer: false },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), disclaimer: true },
+                      });
+                    }}
+                    className="rounded-md border border-input bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                    title="Regenerate Purpose and Reliance statement from stored inspection data"
+                  >
+                    Reset to generated
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (blockText.trim()) setNarrative({ disclaimer: blockText });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), disclaimer: true },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), disclaimer: true },
+                      });
+                    }}
+                    className="rounded-md border border-emerald-600/40 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100"
+                    title="Accept and preserve this Purpose and Reliance text"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNarrative({ disclaimer: "" });
+                      setMeta({
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), disclaimer: false },
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), disclaimer: true },
+                      });
+                    }}
+                    className="rounded-md border border-destructive/40 bg-card px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                    title="Delete and omit Purpose and Reliance without affecting any other section"
+                  >
+                    Delete
+                  </button>
+                </>
+              ) : null}
+              {block.key === "assumptions" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNarrative({ assumptions: buildStandardAssumptions() });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), assumptions: false },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), assumptions: true },
+                      });
+                    }}
+                    className="rounded-md border border-input bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+                    title="Reset to standard multi-paragraph Assumptions block"
+                  >
+                    Reset to standard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (blockText.trim()) setNarrative({ assumptions: blockText });
+                      setMeta({
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), assumptions: true },
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), assumptions: true },
+                      });
+                    }}
+                    className="rounded-md border border-emerald-600/40 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100"
+                    title="Accept and preserve this Assumptions text"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNarrative({ assumptions: "" });
+                      setMeta({
+                        printNarrative: { ...(draft.reportMeta.printNarrative ?? {}), assumptions: false },
+                        manualNarrative: { ...(draft.reportMeta.manualNarrative ?? {}), assumptions: true },
+                      });
+                    }}
+                    className="rounded-md border border-destructive/40 bg-card px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+                    title="Delete and omit Assumptions without affecting any other section"
+                  >
+                    Delete
+                  </button>
+                </>
+              ) : null}
               {block.key === "salesComments" || block.key === "valueReconciliation" ? null : (
               <button
                 type="button"
@@ -1875,6 +2044,11 @@ export function NarrativeSection({ controller }: { controller: ReportDraftContro
             </div>
           </div>
           <span className="mb-2 block text-sm text-muted-foreground">{block.hint}</span>
+          {block.key === "disclaimer" && isBlockPrinted && !rawStoredText.trim() && autoReliance?.missingPurpose ? (
+            <div className="mb-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900">
+              Valuation purpose is not recorded in the inspection form. Enter it in the inspection form or edit the text below before issuing.
+            </div>
+          ) : null}
           {aiChoiceKey === block.key ? (
             <div className="mb-2 rounded-md border border-border bg-background p-3 text-sm">
               <p className="font-medium text-foreground">This block already has text.</p>

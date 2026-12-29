@@ -10,6 +10,11 @@ type LandSale = NonNullable<ReportMeta["ciLandSales"]>[number];
 
 const HEADERS = ["No.", "Address", "Price", "Date", "Land area", "Price/m²", "Distance", "Rating"] as const;
 
+/** Land recorded in hectares is rated per hectare. */
+function isHectares(sale: LandSale): boolean {
+  return sale.landUnit === "ha" || /\bha\b|hectare/i.test(String(sale.landArea ?? ""));
+}
+
 function num(raw: string | undefined): number | null {
   if (!raw) return null;
   const n = Number(String(raw).replace(/[^0-9.-]/g, ""));
@@ -30,10 +35,10 @@ function areaText(sale: LandSale): string {
 
 function pricePerM2(sale: LandSale): string {
   const p = num(sale.price);
-  let a = num(sale.landArea);
-  if (sale.landUnit === "ha" && a != null) a *= 10000;
+  const a = num(sale.landArea);
   if (p == null || a == null || a <= 0) return "—";
-  return (p / a).toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }) + "/m²";
+  const unit = isHectares(sale) ? "/ha" : "/m²";
+  return (p / a).toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }) + unit;
 }
 
 function printedAddress(raw: string): string {
@@ -92,6 +97,8 @@ export function LandEvidenceSchedule({
   const rows = sales.filter((s) => s.omitFromReport !== true && (s.address || s.price));
   if (rows.length === 0) return null;
   const cell = "border px-2 py-1.5 align-top";
+  const allHa = rows.length > 0 && rows.every(isHectares);
+  const headers = HEADERS.map((h) => (h === "Price/m²" && allHa ? "Price/ha" : h));
 
   return (
     <div className="sales-evidence-list space-y-3">
@@ -111,7 +118,7 @@ export function LandEvidenceSchedule({
           <table key={sale.id} className="sales-evidence-item w-full border-collapse text-[0.8125rem]">
             <thead>
               <tr style={headerStyle}>
-                {HEADERS.map((h) => (
+                {headers.map((h) => (
                   <th key={h} className={`${cell} text-left font-semibold`} style={cellStyle}>{h}</th>
                 ))}
               </tr>

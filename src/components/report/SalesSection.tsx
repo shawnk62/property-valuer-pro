@@ -13,6 +13,7 @@ import { PhotoSourceSheet } from "@/components/PhotoSourceSheet";
 import { CostApproachSection } from "@/components/report/CostApproachSection";
 import { CapitalisationApproachSection } from "@/components/report/CapitalisationApproachSection";
 import { CommercialEvidenceSummaryEditor } from "@/components/report/CommercialEvidenceSummaryEditor";
+import { AdoptedMetricsEditor, CapRateJustificationEditor } from "@/components/report/GeneratedReportBlocks";
 import { COST_BOILERPLATE, INCOME_BOILERPLATE, MARKET_BOILERPLATE, costApproachCalc, costBoilerplate, incomeBoilerplate, marketApproachCalc, marketBoilerplate } from "@/lib/report/commercialCalculations";
 import { CommercialValuationTables } from "@/components/report/CommercialValuationTables";
 import { ComparableSheet } from "@/components/report/ComparableSheet";
@@ -22,6 +23,7 @@ import { LeaseEvidenceGrid } from "@/components/report/LeaseEvidenceGrid";
 import { LandSalesSection } from "@/components/report/LandSalesSection";
 import { SalesCommentaryWorkspace } from "@/components/report/SalesCommentaryWorkspace";
 import { narrativePrints } from "@/lib/narrative/neighbourhoodAssist";
+import { isVacantLand } from "@/lib/inspection/visibility";
 import { SalesMapEditor } from "@/components/report/SalesMapEditor";
 import { isGoogleMapsConfigured, loadGoogleMapsKey } from "@/lib/maps/googleSettings";
 import {
@@ -118,6 +120,11 @@ function parseAmountInput(raw: string): number | null {
 }
 
 export function SalesSection({ controller, panel = "all" }: { controller: ReportDraftController; panel?: "all" | "market" | "income" | "cost" | "maps" }) {
+  const vacantLand = isVacantLand(draft.values);
+  /** Improved commercial / industrial: vacant commercial or industrial land uses the land-based grid and inputs. */
+  const improvedCommercial =
+    (Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim()))
+    && !vacantLand;
   const { draft, setSales, setMeta, setPhotos, setValue, setNarrative, loaded } = controller;
   const sales = draft.sales.map(ensureSaleAdjustments);
   const gridSales = salesOnReport(sales);
@@ -416,7 +423,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       setMeta({ salesMapUrl: dataUrl });
       try {
         const prevPath = draft.reportMeta.salesMapStoragePath;
-        if (prevPath) await deleteReportPhoto(prevPath);
+        if (prevPath) await deleteReportPhoto(prevPath, draft.inspectionId);
         const { url, storagePath } = await uploadReportPhoto({
           inspectionId: draft.inspectionId,
           photoId: "sales-map",
@@ -456,7 +463,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
     });
     try {
       const existing = draft.photos.find((p) => p.slot === "map_location");
-      if (existing?.storagePath) await deleteReportPhoto(existing.storagePath);
+      if (existing?.storagePath) await deleteReportPhoto(existing.storagePath, draft.inspectionId);
       const { url, storagePath } = await uploadReportPhoto({
         inspectionId: draft.inspectionId,
         photoId,
@@ -661,7 +668,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
     const path = draft.reportMeta.salesMapStoragePath;
     if (path) {
       try {
-        await deleteReportPhoto(path);
+        await deleteReportPhoto(path, draft.inspectionId);
       } catch {
         /* ignore */
       }
@@ -937,7 +944,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       try {
         const existing = sales.find((s) => s.id === saleId);
         if (existing?.photoStoragePath) {
-          await deleteReportPhoto(existing.photoStoragePath);
+          await deleteReportPhoto(existing.photoStoragePath, draft.inspectionId);
         }
         const { url, storagePath } = await uploadReportPhoto({
           inspectionId: draft.inspectionId,
@@ -976,7 +983,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
     if (!confirmDelete(existing?.address?.trim() ? `the photo for ${existing.address.trim()}` : "this comparable photo")) return;
     if (existing?.photoStoragePath) {
       try {
-        await deleteReportPhoto(existing.photoStoragePath);
+        await deleteReportPhoto(existing.photoStoragePath, draft.inspectionId);
       } catch {
         /* ignore */
       }
@@ -1556,7 +1563,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
         </div>
       </div>
 
-      {(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {improvedCommercial ? (
         <div className="mb-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
           <div className="font-medium text-slate-700 mb-1">Finished-report checklist</div>
           <div>Reconciliation paragraph: {draft.narrative.valueReconciliation?.trim() ? "included" : "missing"}</div>
@@ -1572,7 +1579,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
           </label>
         </div>
       ) : null}
-      {(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {improvedCommercial ? (
         <CommercialValuationTables
           values={draft.values}
           sales={draft.sales}
@@ -1583,7 +1590,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
           inspectionId={draft.inspectionId}
         />
       ) : null}
-      {(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {improvedCommercial ? (
         <div className="mt-4 space-y-4">
           <div className="flex items-center gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-700">
@@ -1620,10 +1627,12 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
               landSales: draft.reportMeta.ciLandSales,
             }}
             onSalePatch={(id, summaryOverrides) => setSales(draft.sales.map((sale) => sale.id === id ? { ...sale, summaryOverrides } : sale))}
+            onSaleYieldPatch={(id, patch) => setSales(draft.sales.map((sale) => sale.id === id ? { ...sale, ...patch } : sale))}
           />
+          <CapRateJustificationEditor sales={draft.sales} meta={draft.reportMeta} onMeta={setMeta} />
         </div>
       ) : null}
-      {!(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {!improvedCommercial ? (
       <div
         className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-card p-4"
       >
@@ -1863,7 +1872,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       />
 
 
-      {!(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) && gridSales.length === 0 ? (
+      {!improvedCommercial && gridSales.length === 0 ? (
         <div className="rounded-md border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
           <p>
             {heldSales.length > 0
@@ -1878,7 +1887,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
             Add comparable sale
           </button>
         </div>
-      ) : !(Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      ) : !improvedCommercial ? (
         (() => {
           const COMPS_PER_GRID = 3;
           const chunks: (typeof gridSales)[] = [];
@@ -2183,7 +2192,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
                               label: "Sale Price/Gross Liv. Area",
                               subject: () => {
                                 const v = subjectAskingPriceDisplay(draft.values, draft.reportMeta.subjectAskingPrice);
-                                const area = String(draft.values["prop_gla"] ?? draft.values["prop_living"] ?? "").replace(/[^\d.]/g, "");
+                                const area = String(draft.values["imp_gla"] ?? "").replace(/[^\d.]/g, "");
                                 const p = Number(String(v).replace(/[^\d.]/g, ""));
                                 const a = Number(area);
                                 if (!p || !a) return "—";
@@ -2208,7 +2217,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
                                 patchSale(id, { verificationSource: v }),
                             },
                           ] as const
-                        ).map((row, metaRowIdx) => (
+                        ).filter((row) => row.key !== "priceGla" || !vacantLand).map((row, metaRowIdx) => (
                           <tr key={row.key} className={`border-b border-border ${adjustmentRowClass(metaRowIdx)}`}>
                             <td className={`sticky left-0 z-10 px-2 py-1.5 font-medium text-foreground ${adjustmentRowClass(metaRowIdx)}`}>
                               {row.label}
@@ -3183,7 +3192,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       ) : null}
 
       {/* Income approach — lease evidence, capitalisation and DCF only */}
-      {(panel === "all" || panel === "income") && (Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {(panel === "all" || panel === "income") && improvedCommercial ? (
         <>
           <div className="space-y-4 rounded-md border border-border bg-card p-4">
             <h3 className="text-sm font-semibold text-foreground">Lease evidence</h3>
@@ -3194,6 +3203,8 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
             </label>
             <PausedTextarea value={draft.narrative.leaseEvidence ?? ""} onCommit={(v) => setNarrative({ leaseEvidence: v })} placeholder="Lease evidence commentary…" className="min-h-[6rem] w-full rounded-md border border-input bg-background p-2 text-sm" />
           </div>
+
+          <AdoptedMetricsEditor sales={draft.sales} meta={draft.reportMeta} onMeta={setMeta} />
 
           <div className="space-y-4 rounded-md border border-border bg-card p-4">
             <h3 className="text-sm font-semibold text-foreground">Income capitalisation</h3>
@@ -3215,7 +3226,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       ) : null}
 
 
-      {(panel === "all" || panel === "income") && (Boolean(String(draft.values["prop_type_commercial"] ?? "").trim()) || Boolean(String(draft.values["prop_type_industrial"] ?? "").trim())) ? (
+      {(panel === "all" || panel === "income") && improvedCommercial ? (
         <div className="space-y-3 rounded-md border border-border bg-card p-4">
           <h3 className="text-sm font-semibold text-foreground">Income approach — reconciliation</h3>
           <p className="text-xs text-muted-foreground">Indicated value: ${Number(draft.reportMeta.incomeApproachValue || draft.reportMeta.ciAdoptedValueOverride || 0).toLocaleString("en-AU") || "—"} (from the capitalisation method)</p>
@@ -3282,6 +3293,7 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
       {agentCallId ? (
         <ResidentialAgentSheet
           sale={sales.find(s => s.id === agentCallId)!}
+          vacantLand={vacantLand}
           onChange={(patch) => patchSale(agentCallId, patch)}
           onClose={() => setAgentCallId(null)}
         />
@@ -3294,10 +3306,13 @@ export function SalesSection({ controller, panel = "all" }: { controller: Report
 
 function ResidentialAgentSheet({
   sale,
+  vacantLand = false,
   onChange,
   onClose,
 }: {
   sale: ComparableSale;
+  /** Vacant land: beds, baths and cars do not apply. */
+  vacantLand?: boolean;
   onChange: (patch: Partial<ComparableSale>) => void;
   onClose: () => void;
 }) {
@@ -3319,9 +3334,13 @@ function ResidentialAgentSheet({
           {f("Sales or financing concession", sale.concession ?? "", "concession")}
           {f("Sale date", sale.saleDate ?? "", "saleDate")}
           {f("Land area", sale.landArea ?? "", "landArea")}
-          {f("Beds", sale.beds ?? "", "beds")}
-          {f("Baths", sale.baths ?? "", "baths")}
-          {f("Cars", sale.cars ?? "", "cars")}
+          {vacantLand ? null : (
+            <>
+              {f("Beds", sale.beds ?? "", "beds")}
+              {f("Baths", sale.baths ?? "", "baths")}
+              {f("Cars", sale.cars ?? "", "cars")}
+            </>
+          )}
           {f("Notes", sale.comments ?? "", "comments")}
         </div>
         <div className="mt-4 text-right">

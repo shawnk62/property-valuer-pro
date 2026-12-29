@@ -197,9 +197,15 @@ export function useInspection(id: string, opts?: { readOnly?: boolean }) {
 
   useEffect(() => {
     return () => {
-      if (timer.current) clearTimeout(timer.current);
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+        void flush(valuesRef.current).catch(() => {
+          /* error state set in flush */
+        });
+      }
     };
-  }, []);
+  }, [flush]);
 
   // iPad / hotspot: flush answers when backgrounded or network returns
   useEffect(() => {

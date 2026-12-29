@@ -78,7 +78,7 @@ function printedAddress(raw: string): string {
 
 function printedComment(raw: string): string {
   return raw
-    .replace(/\b(\d+)\s+square metres\b/gi, "$1 square metre")
+    .replace(/\b1\s+square metres\b/gi, "1 square metre")
     .replace(/\bsquare meters\b/gi, "square metres")
     .replace(/\bsquare meter\b/gi, "square metre")
     .replace(/\b(\d+)\s*m2\b/gi, "$1 m²");
@@ -183,7 +183,9 @@ export function CommercialEvidenceSchedule({
               dash(row.pricePerM2Building),
               dash(row.landArea),
               dash(row.pricePerM2Land),
-              dash(row.indicatedYield),
+              row.indicatedYield && row.netRentUsed
+            ? `${row.indicatedYield}\n(Net ${row.netRentUsed})`
+            : dash(row.indicatedYield),
               dash(row.overallRating === "Superior" ? "Sup" : row.overallRating === "Inferior" ? "Inf" : row.overallRating === "Similar" ? "Sim" : row.overallRating),
             ];
         return (

@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { toast } from "sonner";
 import type { EvidenceSummaryOverrides, InspectionValues, ReportMeta } from "@/lib/report/types";
 import { attachComparablePhoto } from "@/lib/report/attachComparablePhoto";
+import { areaBasisLabel } from "@/lib/report/areaBasis";
 import { RELATIVITY_OPTIONS, relativitySelectClass, type Relativity } from "@/lib/report/adjustmentGrid";
 import type { ComparableSale } from "@/lib/report/types";
 import { ensureSaleAdjustments } from "@/lib/report/adjustmentGrid";
@@ -632,6 +633,7 @@ export function LeaseEvidenceGrid({
       {agentCallId ? (
         <AgentCallSheet
           comp={comps.find((c) => c.id === agentCallId)!}
+          areaBasis={areaBasisLabel(values)}
           onChange={(patch) => update(agentCallId, patch)}
           onClose={() => setAgentCallId(null)}
         />
@@ -642,10 +644,12 @@ export function LeaseEvidenceGrid({
 
 function AgentCallSheet({
   comp,
+  areaBasis,
   onChange,
   onClose,
 }: {
   comp: LeaseComp;
+  areaBasis: "NLA" | "GLA";
   onChange: (patch: Partial<LeaseComp>) => void;
   onClose: () => void;
 }) {
@@ -689,7 +693,7 @@ function AgentCallSheet({
               </select>
             </div>
           </label>
-          {field("Area (NLA)", comp.nla, "nla", "m²")}
+          {field(`Area (${areaBasis})`, comp.nla, "nla", "m²")}
           {field("Lease start date", comp.date, "date")}
           {field("Term and options", comp.term, "term", "e.g. 5 + 5")}
           {field("How long to lease", comp.timeToLease ?? "", "timeToLease", "e.g. 3 months")}

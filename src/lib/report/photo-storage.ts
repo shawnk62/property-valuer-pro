@@ -104,8 +104,63 @@ export async function uploadReportPhoto(opts: {
   return { url: `${data.publicUrl}${sep}v=${Date.now()}`, storagePath };
 }
 
-/** Best-effort delete; ignores missing objects. */
-export async function deleteReportPhoto(storagePath: string | undefined): Promise<void> {
+/**
+ * Returns true only when storagePath belongs to the given inspection's folder.
+ * Standard upload path is `{userId}/{inspectionId}/{file}` (or legacy `{inspectionId}/{file}`).
+ */
+export function storagePathBelongsToInspection(
+  storagePath: string | undefined,
+  inspectionId: string,
+): boolean {
+  if (!storagePath || !inspectionId) return false;
+  const segments = storagePath.replace(/^\/+/, "").split("/");
+  return segments[0] === inspectionId || segments[1] === inspectionId;
+}
+
+/**
+ * Copy an existing Storage photo into a target inspection's folder so duplicated
+ * jobs own independent copies. Returns null gracefully if the copy fails.
+ */
+export async function copyReportPhoto(
+  sourceStoragePath: string,
+  targetInspectionId: string,
+): Promise<{ url: string; storagePath: string } | null> {
+  if (!sourceStoragePath || !targetInspectionId || !isSupabaseConfigured) return null;
+  try {
+    const {
+      data: { user },
+      error: userError,
+    } = await supabase.auth.getUser();
+    if (userError || !user) return null;
+
+    const fileName = sourceStoragePath.split("/").pop() || `photo-${Date.now()}.jpg`;
+    const destPath = `${user.id}/${targetInspectionId}/${fileName}`;
+    if (destPath === sourceStoragePath) return null;
+
+    const { error: copyError } = await supabase.storage
+      .from(REPORT_PHOTOS_BUCKET)
+      .copy(sourceStoragePath, destPath);
+    if (copyError) return null;
+
+    const { data } = supabase.storage.from(REPORT_PHOTOS_BUCKET).getPublicUrl(destPath);
+    if (!data?.publicUrl) return null;
+    const sep = data.publicUrl.includes("?") ? "&" : "?";
+    return { url: `${data.publicUrl}${sep}v=${Date.now()}`, storagePath: destPath };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort delete; ignores missing objects.
+ * When inspectionId is provided, refuses to delete objects outside that inspection's folder
+ * so duplicated jobs never break another job's shared photo.
+ */
+export async function deleteReportPhoto(
+  storagePath: string | undefined,
+  inspectionId?: string,
+): Promise<void> {
   if (!storagePath || !isSupabaseConfigured) return;
+  if (inspectionId && !storagePathBelongsToInspection(storagePath, inspectionId)) return;
   await supabase.storage.from(REPORT_PHOTOS_BUCKET).remove([storagePath]);
 }

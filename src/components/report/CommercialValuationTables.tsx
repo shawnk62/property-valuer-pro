@@ -4,8 +4,10 @@
  * Residential reports do not use this component.
  */
 import type { ComparableSale, InspectionValues, ReportMeta } from "@/lib/report/types";
+import { findLinkedLeaseForSale, resolveSaleYield, syncSaleYieldPatch } from "@/lib/report/reportGenerators";
 import { attachComparablePhoto } from "@/lib/report/attachComparablePhoto";
 import { RELATIVITY_OPTIONS, relativitySelectClass, type Relativity } from "@/lib/report/adjustmentGrid";
+import { areaBasisLabel } from "@/lib/report/areaBasis";
 import { sheetPersistFieldsFromSale } from "@/components/report/comparableSheetHelpers";
 
 function imageFileFromClipboard(e: React.ClipboardEvent): File | null {
@@ -389,7 +391,7 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
                     <input
                       className="w-full border border-slate-300 rounded px-1 py-0.5"
                       value={s.salePrice}
-                      onChange={(e) => patchSale(s.id, { salePrice: e.target.value })}
+                      onChange={(e) => patchSale(s.id, syncSaleYieldPatch(s, { salePrice: e.target.value }, findLinkedLeaseForSale(s, meta.ciLeaseComps)))}
                       onBlur={(e) => {
                         const formatted = formatCurrency(e.target.value);
                         if (formatted !== e.target.value) patchSale(s.id, { salePrice: formatted });
@@ -518,23 +520,20 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
                 <td className="sticky left-[6rem] z-10 bg-white py-1 pr-2 min-w-[8rem]">
                   <input className="w-full border border-slate-300 rounded px-1 py-0.5" value={meta.subjectPassingRent ?? formatCurrency(String(values["comm_passing_rent"] ?? ""))} onChange={(e) => {
                     const passing = e.target.value;
-                    onMeta({ subjectPassingRent: passing, subjectMarketRent: passing });
-                  }} onBlur={(e) => { const f = formatCurrency(e.target.value); if (f !== e.target.value) onMeta({ subjectPassingRent: f, subjectMarketRent: f }); }} />
+                    onMeta({ subjectPassingRent: passing });
+                  }} onBlur={(e) => { const f = formatCurrency(e.target.value); if (f !== e.target.value) onMeta({ subjectPassingRent: f }); }} />
                 </td>
                 {sales.filter((s) => s.omitFromReport !== true).map((s) => (
                   <td key={s.id} className="py-1 pr-1">
                     <input className="w-full border border-slate-300 rounded px-1 py-0.5" value={s.passingRent ?? ""} onChange={(e) => {
                       const passingRent = e.target.value;
-                      const price = num(s.salePrice);
-                      const rent = num(passingRent);
-                      const calculated = price && rent ? ((rent / price) * 100).toFixed(2) : "";
-                      patchSale(s.id, s.saleYieldManual ? { passingRent, marketRent: passingRent } : { passingRent, marketRent: passingRent, saleYield: calculated });
+                      patchSale(s.id, syncSaleYieldPatch(s, { passingRent }, findLinkedLeaseForSale(s, meta.ciLeaseComps)));
                       const linked = meta.ciLeaseComps?.find(c => c.id === s.id || c.linkedSaleId === s.id);
                       if (linked && !linked.leaseAmountManual) {
                         onMeta({ ciLeaseComps: (meta.ciLeaseComps ?? []).map(c => c.id === s.id ? { ...c, leaseAmount: passingRent } : c) });
                       }
                     }} onBlur={(e) => { const f = formatCurrency(e.target.value); if (f !== e.target.value) {
-                      patchSale(s.id, { passingRent: f, marketRent: f });
+                      patchSale(s.id, { passingRent: f });
                       const linked = meta.ciLeaseComps?.find(c => c.id === s.id || c.linkedSaleId === s.id);
                       if (linked && !linked.leaseAmountManual) onMeta({ ciLeaseComps: (meta.ciLeaseComps ?? []).map(c => c.id === s.id ? { ...c, leaseAmount: f } : c) });
                     }}} />
@@ -550,10 +549,7 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
                   <td key={s.id} className="py-1 pr-1">
                     <input className="w-full border border-slate-300 rounded px-1 py-0.5" value={s.marketRent ?? ""} onChange={(e) => {
                       const marketRent = e.target.value;
-                      const price = num(s.salePrice);
-                      const rent = num(marketRent);
-                      const calculated = price && rent ? ((rent / price) * 100).toFixed(2) : "";
-                      patchSale(s.id, s.saleYieldManual ? { marketRent } : { marketRent, saleYield: calculated });
+                      patchSale(s.id, syncSaleYieldPatch(s, { marketRent }, findLinkedLeaseForSale(s, meta.ciLeaseComps)));
                     }} onBlur={(e) => { const f = formatCurrency(e.target.value); if (f !== e.target.value) patchSale(s.id, { marketRent: f }); }} />
                   </td>
                 ))}
@@ -575,20 +571,50 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
                   })()}
                 </td>
                 {sales.filter((s) => s.omitFromReport !== true).map((s) => {
-                  const price = num(s.salePrice);
-                  const rent = num(s.marketRent);
-                  const calculated = price && rent ? ((rent / price) * 100).toFixed(2) : "";
-                  const shown = s.saleYieldManual ? (s.saleYield ?? "") : (calculated || s.saleYield || "");
+                  const linked = findLinkedLeaseForSale(s, meta.ciLeaseComps);
+                  const resolved = resolveSaleYield(s, linked);
+                  const shown = s.saleYieldManual
+                    ? (s.saleYield ?? "")
+                    : (resolved.value ? resolved.value.replace(/%$/, "") : "");
                   return (
-                    <td key={s.id} className="py-1 pr-1">
-                      <div className="flex items-center gap-1">
-                        <input
-                          className="w-full border border-slate-300 rounded px-1 py-0.5"
-                          value={shown}
-                          onChange={(e) => patchSale(s.id, { saleYield: e.target.value, saleYieldManual: true })}
-                          title={s.saleYieldManual ? "Manual override" : "Calculated from market rent"}
-                        />
-                        <span className="text-slate-500 text-[0.65rem] whitespace-nowrap">%</span>
+                    <td key={s.id} className="py-1 pr-1 align-top">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1">
+                          <input
+                            className={`w-full rounded border px-1 py-0.5 ${resolved.isManualOverride ? "border-amber-400 bg-amber-50/60" : "border-slate-300"}`}
+                            value={shown}
+                            onChange={(e) => patchSale(s.id, { saleYield: e.target.value, saleYieldManual: true })}
+                            title={resolved.isManualOverride ? `Manual override (calculated: ${resolved.calculated || "—"})` : "Calculated from sale price and net income"}
+                          />
+                          <span className="text-slate-500 text-[0.65rem] whitespace-nowrap">%{resolved.yieldBasis ? ` (${resolved.yieldBasis})` : ""}</span>
+                        </div>
+                        {resolved.isManualOverride ? (
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between gap-1 text-[0.6rem]">
+                              <span className="font-medium text-amber-700">Override{resolved.calculated ? ` (calc ${resolved.calculated})` : ""}</span>
+                              <button
+                                type="button"
+                                className="text-slate-500 underline hover:text-slate-800"
+                                onClick={() => patchSale(s.id, syncSaleYieldPatch(s, { saleYieldManual: false, saleYieldOverrideNote: "" }, linked))}
+                              >
+                                Reset
+                              </button>
+                            </div>
+                            <input
+                              required
+                              aria-invalid={resolved.missingOverrideNote}
+                              className={`w-full rounded border px-1 py-0.5 text-[0.65rem] ${resolved.missingOverrideNote ? "border-amber-500 bg-amber-50" : "border-slate-300 bg-white"}`}
+                              value={s.saleYieldOverrideNote ?? ""}
+                              placeholder="Short override note (required)"
+                              onChange={(e) => patchSale(s.id, { saleYieldOverrideNote: e.target.value })}
+                            />
+                            {resolved.missingOverrideNote ? (
+                              <span className="block text-[0.6rem] font-medium text-amber-800">
+                                Note required before printing or exporting
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
                     </td>
                   );
@@ -637,6 +663,7 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
       {agentCallId ? (
         <SaleAgentSheet
           sale={sales.find(s => s.id === agentCallId)!}
+          areaBasis={areaBasisLabel(values)}
           lease={meta.ciLeaseComps?.find(c => c.id === agentCallId)}
           onSale={(patch) => patchSale(agentCallId, patch)}
           onIncludeLease={(include) => {
@@ -659,6 +686,7 @@ export function CommercialValuationTables({ values, sales, meta, onSales, onMeta
 
 function SaleAgentSheet({
   sale,
+  areaBasis,
   lease,
   onSale,
   onIncludeLease,
@@ -666,6 +694,7 @@ function SaleAgentSheet({
   onClose,
 }: {
   sale: ComparableSale;
+  areaBasis: "NLA" | "GLA";
   lease?: { netRentPerM2: string; term: string; incentives: string; outgoings: string; notes: string; date: string; nla: string };
   onSale: (patch: Partial<ComparableSale>) => void;
   onIncludeLease: (include: boolean) => void;
@@ -700,7 +729,7 @@ function SaleAgentSheet({
           {lease ? (
             <>
               <div className="border-t pt-3 text-sm font-semibold text-slate-600">Lease details</div>
-              {f("Area (NLA)", lease.nla, (v) => onLease({ nla: v }))}
+              {f(`Area (${areaBasis})`, lease.nla, (v) => onLease({ nla: v }))}
               {f("Lease start date", lease.date, (v) => onLease({ date: v }))}
               {f("Term and options", lease.term, (v) => onLease({ term: v }))}
               {f("How long to lease", "", () => {})}

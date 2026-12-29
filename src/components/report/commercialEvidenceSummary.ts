@@ -3,6 +3,7 @@
  * summary tables. Explicit summaryOverrides (including "") always win so a
  * cleared cell does not snap back to the calculated value.
  */
+import { resolveSaleYield } from "@/lib/report/reportGenerators";
 import {
   addressesMatch,
   effectiveLeaseSheet,
@@ -34,6 +35,7 @@ export interface EvidenceSummaryRow {
   landArea: string;
   pricePerM2Land: string;
   indicatedYield: string;
+  netRentUsed?: string;
   overallRating: string;
   proximity: string;
   comments: string;
@@ -220,24 +222,12 @@ function leaseRentRate(lease: LeaseSheetRecord): number | null {
 }
 
 function computedSaleYield(sale: ComparableSale, lease: LeaseSheetRecord | undefined): string {
-  const stored = String(sale.saleYield ?? "").trim();
-  if (stored) return formatYieldDisplay(stored);
-  const price = parseNumericAmount(sale.salePrice);
-  const market = parseNumericAmount(sale.marketRent);
-  const fromMarket = yieldFromRentAndPrice(market, price);
-  if (fromMarket) return fromMarket;
-  const passing = parseNumericAmount(sale.passingRent);
-  const fromPassing = yieldFromRentAndPrice(passing, price);
-  if (fromPassing) return fromPassing;
-  if (!lease) return "";
-  return yieldFromRentAndPrice(annualLeaseAmount(lease), price);
+  return resolveSaleYield(sale, lease).valueWithBasis;
 }
 
 function computedLeaseYield(lease: LeaseSheetRecord, sale: ComparableSale | undefined): string {
   if (!sale) return "";
-  const stored = String(sale.saleYield ?? "").trim();
-  if (stored) return formatYieldDisplay(stored);
-  return yieldFromRentAndPrice(annualLeaseAmount(lease), parseNumericAmount(sale.salePrice));
+  return resolveSaleYield(sale, lease).valueWithBasis;
 }
 
 function leaseOverallRating(lease: LeaseSheetRecord, values: InspectionValues, meta: ReportMeta): string {
@@ -282,6 +272,7 @@ export function buildSaleSummaryRow(
     landArea: formatAreaDisplay(sale.landArea, sale.landUnit),
     pricePerM2Land: formatRatePerM2(priceNum, landM2),
     indicatedYield: computedSaleYield(sale, lease),
+    netRentUsed: resolveSaleYield(sale, lease).netIncomeDisplay,
     overallRating: overallRatingFromPrices(priceNum, subjectIndicatedSaleValue(meta)),
     proximity: sheet.proximity?.trim() ?? "",
     comments: sheet.description?.trim() ?? "",
@@ -298,7 +289,8 @@ export function buildSaleSummaryRow(
     pricePerM2Building: o?.pricePerM2Building?.trim() ? o.pricePerM2Building : auto.pricePerM2Building,
     landArea: withSummaryOverride(o, "landArea", auto.landArea),
     pricePerM2Land: withSummaryOverride(o, "pricePerM2Land", auto.pricePerM2Land),
-    indicatedYield: withSummaryOverride(o, "indicatedYield", auto.indicatedYield),
+    indicatedYield: auto.indicatedYield,
+    netRentUsed: auto.netRentUsed,
     overallRating: withSummaryOverride(o, "overallRating", auto.overallRating),
     proximity: o?.proximity?.trim() ? o.proximity : auto.proximity,
     comments: withSummaryOverride(o, "comments", auto.comments),

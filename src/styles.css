@@ -476,12 +476,27 @@
   margin-bottom: 0.5rem;
 }
 
-/* global @page page numbers — applied when printing */
+/* global @page margin boxes — applied when printing.
+   Bottom-left: valuation company name, supplied by ReportBuilder through
+   --print-company (a quoted CSS string). Bottom-right: "Page N".
+   Download PDF also injects the company name directly (see handleDownloadPdf). */
 @page {
   size: A4 portrait;
   margin: 14mm 12mm 18mm 12mm;
+  @top-left {
+    content: "";
+  }
+  @top-right {
+    content: "";
+  }
   @bottom-left {
-    content: counter(page);
+    content: var(--print-company, "");
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 10pt;
+    color: #000;
+  }
+  @bottom-right {
+    content: "Page " counter(page);
     font-family: Arial, Helvetica, sans-serif;
     font-size: 10pt;
     color: #000;
@@ -619,19 +634,33 @@
   }
 
   /*
-   * Page numbers: ONLY via @page margin boxes (real paged counter).
-   * Position: bottom-left (matches preferred footer placement).
+   * Margin boxes: ONLY via @page margin boxes (real paged counter).
+   * Bottom-left: valuation company name (--print-company, or injected by handleDownloadPdf).
+   * Bottom-right: "Page N".
    * Do NOT use position:fixed + counter(page) — Chrome evaluates that as 0.
    * Browser "Headers and footers" must be turned OFF in the print dialog
    * to hide URL / date / time; CSS cannot suppress those browser chrome items.
-   * Our page numbers still print from this margin box when the checkbox is off.
+   * Margin boxes print only in browsers that support them (Chrome/Edge 131+).
+   * Safari does not support @page margin boxes, so it prints neither.
    */
   @page {
     size: A4 portrait;
     margin: 14mm 12mm 18mm 12mm;
 
+    @top-left {
+      content: "";
+    }
+    @top-right {
+      content: "";
+    }
     @bottom-left {
-      content: counter(page);
+      content: var(--print-company, "");
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 10pt;
+      color: #000;
+    }
+    @bottom-right {
+      content: "Page " counter(page);
       font-family: Arial, Helvetica, sans-serif;
       font-size: 10pt;
       color: #000;

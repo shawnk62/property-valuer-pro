@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { requireSupabaseAuth } from "@/lib/supabase-auth-middleware";
 import { generateText } from "ai";
 import { z } from "zod";
 import { createAiProvider } from "./ai-gateway.server";
@@ -150,6 +151,7 @@ function foldSystemIntoPrompt(system: string | undefined, prompt: string): strin
 
 
 export const testAiConnection = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => parseSettingsInput(input))
   .handler(async ({ data }) => {
     try {
@@ -195,6 +197,7 @@ const CompletePromptInput = z.object({
 });
 
 export const completePrompt = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => CompletePromptInput.parse(input))
   .handler(async ({ data }) => {
     try {
@@ -211,6 +214,7 @@ export const completePrompt = createServerFn({ method: "POST" })
   });
 
 export const generateNarrativeBlock = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => parseGenerateBlockInput(input))
   .handler(async ({ data }) => {
     try {
@@ -243,6 +247,7 @@ const SearchNbhdInput = z.object({
 });
 
 export const searchNeighbourhoodFacts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => SearchNbhdInput.parse(input))
   .handler(async ({ data }) => {
     const settings = asAiSettings(data.settings);
@@ -354,6 +359,7 @@ const SearchMarketInput = z.object({
 });
 
 export const searchMarketFacts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => SearchMarketInput.parse(input))
   .handler(async ({ data }) => {
     const settings = asAiSettings(data.settings);
@@ -550,6 +556,7 @@ const SaleNarrativeInput = z.object({
 });
 
 export const generateSaleNarrative = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => SaleNarrativeInput.parse(input))
   .handler(async ({ data }) => {
     const settings = asAiSettings(data.settings);
@@ -599,6 +606,7 @@ const ExtractCmaSalesInput = z.object({
 });
 
 export const extractComparableSales = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => ExtractCmaSalesInput.parse(input))
   .handler(async ({ data }) => {
     const settings = asAiSettings(data.settings);
@@ -710,6 +718,7 @@ function parseCmaSalesResponse(text: string): { sales: z.infer<typeof CmaSaleSch
 
 
 export const extractPropertyData = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => ExtractPropertyInput.parse(input))
   .handler(async ({ data }) => {
     const settings = asAiSettings(data.settings);

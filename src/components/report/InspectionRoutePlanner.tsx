@@ -176,12 +176,21 @@ export function InspectionRoutePlanner({
       });
       setPendingLegs(urls.slice(1));
       setOrderedList(ordered.map((s) => s.address));
-      setAppLink(urls[0]);
-      toast.success(
-        urls.length === 1
-          ? `Route opened with ${ordered.length} stop${ordered.length === 1 ? "" : "s"}.`
-          : `Opened leg 1 of ${urls.length}. Use Open next leg for the rest.`,
-      );
+      setAppLink(urls[0] ?? null);
+      const opened = urls[0] ? window.open(urls[0], "_blank", "noopener,noreferrer") : null;
+      if (opened) {
+        toast.success(
+          urls.length === 1
+            ? `Route opened in Google Maps with ${ordered.length} stop${ordered.length === 1 ? "" : "s"}.`
+            : `Opened leg 1 of ${urls.length} in Google Maps. Use Open next leg for the rest.`,
+        );
+      } else {
+        toast.success(
+          urls.length === 1
+            ? `Route ready (${ordered.length} stop${ordered.length === 1 ? "" : "s"}). Click "Open route in Google Maps" below.`
+            : `Route ready (${urls.length} legs). Click "Open route in Google Maps" below to start leg 1.`,
+        );
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not plan the route.");
     } finally {
@@ -219,7 +228,14 @@ export function InspectionRoutePlanner({
             </label>
           </div>
           {appLink ? (
-            <a href={appLink} className="inline-flex rounded-md border border-input bg-card px-3 py-1.5 text-sm font-medium text-foreground hover:bg-accent">Open first stop in Google Maps app</a>
+            <a
+              href={appLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex rounded-md border border-input bg-card px-3 py-1.5 text-sm font-medium text-foreground hover:bg-accent"
+            >
+              Open route in Google Maps
+            </a>
           ) : null}
           {orderedList.length > 0 ? (
             <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs">
@@ -236,7 +252,7 @@ export function InspectionRoutePlanner({
             <button type="button" className="rounded-md border border-input bg-card px-3 py-1.5 text-sm" onClick={() => {
               const [next, ...rest] = pendingLegs;
               setPendingLegs(rest);
-              if (next) window.location.href = next;
+              if (next) window.open(next, "_blank", "noopener,noreferrer");
             }}>
               Open next leg ({pendingLegs.length} remaining)
             </button>
@@ -308,8 +324,13 @@ async function optimise(originLat: number, originLng: number, stops: Stop[]): Pr
 }
 
 function buildMapsUrl(originAddress: string, stops: Stop[]): string {
-  const chain = stops.map((s) => encodeURIComponent(s.address)).join("+to:");
-  const parts = [`daddr=${chain}`, "directionsmode=driving"];
-  if (originAddress) parts.unshift(`saddr=${encodeURIComponent(originAddress)}`);
-  return `comgooglemaps://?${parts.join("&")}`;
+  const params = new URLSearchParams({ api: "1", travelmode: "driving" });
+  if (originAddress) params.set("origin", originAddress);
+  if (stops.length > 0) {
+    const dest = stops[stops.length - 1]!;
+    params.set("destination", dest.address);
+    const waypoints = stops.slice(0, -1).map((s) => s.address);
+    if (waypoints.length > 0) params.set("waypoints", waypoints.join("|"));
+  }
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
 }

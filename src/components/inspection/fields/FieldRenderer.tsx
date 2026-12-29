@@ -14,6 +14,7 @@ import type { InspectionField, InspectionValues } from "@/lib/inspection/types";
 import { cn } from "@/lib/utils";
 import { PROP_ASSIGNMENT_OPTIONS } from "@/lib/inspection/schema";
 import { TYPE_KEYS } from "@/lib/inspection/visibility";
+import { areaBasisLabel } from "@/lib/report/areaBasis";
 import { isAppliedSignature, SignaturePad } from "@/components/SignaturePad";
 
 interface Props {
@@ -54,6 +55,11 @@ function HbuZoningSync({
 export function FieldRenderer({ field, values, showErrors, onChange }: Props) {
   const required = REQUIRED_SET.has(field.name);
   const invalid = showErrors && required && !isFilled(values[field.name]);
+  // Office property is measured on NLA; retail / industrial on GLA (label only).
+  const fieldLabel =
+    field.name === "comm_nla"
+      ? `${areaBasisLabel(values) === "NLA" ? "Net lettable area" : "Gross lettable area"} (m²)`
+      : field.label;
 
   // Signature pad — end-of-form sign-off; locks the report when applied
   if (field.name === "sign_sig") {
@@ -84,7 +90,7 @@ export function FieldRenderer({ field, values, showErrors, onChange }: Props) {
     return (
       <div className="space-y-2">
         <FieldLabel htmlFor={field.name} required={required}>
-          {field.label}
+          {fieldLabel}
         </FieldLabel>
         <TextInput
           id={field.name}
