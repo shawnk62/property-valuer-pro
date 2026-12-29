@@ -29,6 +29,8 @@ import {
 } from "@/lib/report/types";
 import {
   buildAdoptedMetricsRows,
+  buildCapRateCrossReference,
+  CAP_RATE_JUSTIFICATION_HEADING,
   buildPurposeAndReliance,
   buildStandardAssumptions,
   effectiveCapRateJustification,
@@ -257,13 +259,20 @@ export async function generateShawnDocx(draft: ReportDraft): Promise<Blob> {
   if (n.riskAnalysis?.trim()) children.push(...prose(n.riskAnalysis));
 
   // ---- 9. Valuation Approaches and Methods ----
-  children.push(heading(`${secNo++}. Valuation Approaches and Methods`));
+  const valuationSection = secNo++;
+  children.push(heading(`${valuationSection}. Valuation Approaches and Methods`));
   if (n.valuationApproach?.trim()) children.push(...prose(n.valuationApproach));
 
   // Market Approach
   const sales = salesOnReport(draft.sales);
+  const marketApproachTitle = "Market Approach — Comparable Sales";
+  const capJust = effectiveCapRateJustification(sales, m);
+  const showCapJust = commercialOrIndustrial && !isVacantLand(v) && !capJust.isDeleted && Boolean(capJust.text.trim());
+  const capCrossRef = showCapJust
+    ? buildCapRateCrossReference(capJust, m.ciCapRate, `${valuationSection}, ${marketApproachTitle}`)
+    : "";
   if (sales.length || n.salesComments?.trim()) {
-    children.push(sub("Market Approach — Comparable Sales"));
+    children.push(sub(marketApproachTitle));
     for (const [i, s] of sales.entries()) {
       const ry = resolveSaleYield(s, findLinkedLeaseForSale(s, m.ciLeaseComps));
       // Indicated yield prints only for improved commercial / industrial property.
@@ -277,10 +286,15 @@ export async function generateShawnDocx(draft: ReportDraft): Promise<Blob> {
     }
   }
 
+  if (showCapJust) {
+    if (!(sales.length || n.salesComments?.trim())) children.push(sub(marketApproachTitle));
+    children.push(p(CAP_RATE_JUSTIFICATION_HEADING, { bold: true }));
+    children.push(...prose(capJust.text.trim()));
+  }
+
   // Income Approach
   if (commercialOrIndustrial) {
     const vacant = isVacantLand(v);
-    const capJust = effectiveCapRateJustification(sales, m);
     // Vacant land: only the land-rate metric applies (no rent, building or cap-rate metrics).
     const metricRows = m.adoptedMetrics?.deleted !== true
       ? buildAdoptedMetricsRows(sales, m).filter((r) => !vacant || r.key === "landValuePerM2")
@@ -293,7 +307,6 @@ export async function generateShawnDocx(draft: ReportDraft): Promise<Blob> {
       : Boolean(
         n.leaseEvidence?.trim()
         || hasMetrics
-        || (!capJust.isDeleted && capJust.text.trim())
         || incomeLines.length
         || n.capitalisationApproach?.trim()
         || n.dcfApproach?.trim(),
@@ -315,19 +328,20 @@ export async function generateShawnDocx(draft: ReportDraft): Promise<Blob> {
           children.push(p(`${r.label}: Range ${r.range || "—"} | Adopted ${r.adopted || "—"}${r.notes ? ` (${r.notes})` : ""}`));
         }
       }
-      if (!capJust.isDeleted && capJust.text.trim()) {
-        children.push(p("Capitalisation-rate justification", { bold: true }));
-        children.push(...prose(capJust.text.trim()));
-      }
       if (incomeLines.length) {
         children.push(p("Income capitalisation calculation", { bold: true }));
+        if (capCrossRef) children.push(p(capCrossRef));
         for (const line of incomeLines) {
           children.push(p(`${line.label}: ${line.value}`));
         }
       }
       if (n.capitalisationApproach?.trim()) {
         children.push(p("Capitalisation method", { bold: true }));
+        if (!incomeLines.length && capCrossRef) children.push(p(capCrossRef));
         children.push(...prose(n.capitalisationApproach));
+      }
+      if (!incomeLines.length && !n.capitalisationApproach?.trim() && capCrossRef) {
+        children.push(p(capCrossRef));
       }
       if (n.dcfApproach?.trim()) {
         children.push(p("Discounted cash flow method", { bold: true }));

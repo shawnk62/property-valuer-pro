@@ -4,6 +4,7 @@ import {
   analyseCapRateEvidence,
   buildAdoptedMetricsRows,
   buildCapRateJustification,
+  buildCapRateCrossReference,
   buildExecutiveKeyMetrics,
   buildFourPartHighestBestUse,
   buildPurposeAndReliance,
@@ -615,5 +616,34 @@ describe("Review fixes: stored yield resolution, lease sync, override note enfor
 
     const vacant = incomeBoilerplate(makeMeta({ ...base, occupancyStatus: "vacant" }));
     expect(vacant).toContain("property is vacant");
+  });
+});
+
+describe("Capitalisation rate cross-reference", () => {
+  const sales = [makeSale({ marketRent: "$135,000" })];
+
+  test("uses the supplied section number and existing report heading", () => {
+    const meta = makeMeta({ ciCapRate: "6.75" });
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, meta), meta.ciCapRate, "8.1"))
+      .toBe("The adopted capitalisation rate of 6.75% is derived from the analysed sales yields at Section 8.1 (Capitalisation-rate justification).");
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, meta), meta.ciCapRate, "9"))
+      .toContain("Section 9 (Capitalisation-rate justification)");
+  });
+
+  test("retains the reference for manual overrides and omits it for deleted or empty blocks", () => {
+    const manual = makeMeta({ ciCapRate: "6.75", capRateJustification: { manual: true, text: "Custom justification." } });
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, manual), manual.ciCapRate, "8.1")).toContain("Section 8.1");
+    const deleted = makeMeta({ ciCapRate: "6.75", capRateJustification: { deleted: true, manual: true, text: "Custom" } });
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, deleted), deleted.ciCapRate, "8.1")).toBe("");
+    const empty = makeMeta({ ciCapRate: "6.75", capRateJustification: { manual: true, text: "  " } });
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, empty), empty.ciCapRate, "8.1")).toBe("");
+    expect(buildCapRateCrossReference({ text: "Stale text", isDeleted: true }, "6.75", "8.1")).toBe("");
+  });
+
+  test("does not invent an adopted rate when none is recorded", () => {
+    const meta = makeMeta();
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, meta), meta.ciCapRate, "8.1"))
+      .toBe("The derivation of the capitalisation rate from the analysed sales yields is set out at Section 8.1 (Capitalisation-rate justification).");
+    expect(buildCapRateCrossReference(effectiveCapRateJustification(sales, meta), meta.ciCapRate, "")).toBe("");
   });
 });

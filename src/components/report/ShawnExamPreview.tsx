@@ -52,6 +52,8 @@ import { costApproachCalc, costBoilerplate, finalBoilerplate, incomeBoilerplate,
 import { LandEvidenceSchedule } from "@/components/report/LandEvidenceSchedule";
 import {
   buildAdoptedMetricsRows,
+  buildCapRateCrossReference,
+  CAP_RATE_JUSTIFICATION_HEADING,
   buildPurposeAndReliance,
   buildStandardAssumptions,
   effectiveCapRateJustification,
@@ -895,6 +897,13 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
   const showCostRec = showCostSection && Boolean((draft.narrative.costReconciliation || m.costReconciliation)?.trim() || m.costApproachValue);
   const showFinalRec = show83 || Boolean(m.marketApproachValue || m.incomeApproachValue || m.costApproachValue);
   const n8 = includedNumbers([showMarket, showIncome, showCostSection, showFinalRec, show84, show85]);
+  const capCrossRef = showMarket && isImprovedCommercialOrIndustrial(v)
+    ? buildCapRateCrossReference(
+        effectiveCapRateJustification(printedSales, m),
+        m.ciCapRate,
+        `${major[8]}.${n8[0]}`,
+      )
+    : "";
   const t = (n: number, title: string) => majorTitle(n, title);
   const toc = [
     { id: "exam-summary", label: "Executive Summary" },
@@ -1582,6 +1591,18 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             <img src={draft.reportMeta.salesMapUrl} alt="Sales map" className="max-h-[85vh] w-auto max-w-full object-contain" style={{ border: `1px solid ${RULE}` }} />
           </div>
         ) : null}
+        {isImprovedCommercialOrIndustrial(v) && (() => {
+          const capJust = effectiveCapRateJustification(printedSales, m);
+          if (capJust.isDeleted || !capJust.text.trim()) return null;
+          return (
+            <Keep>
+              <h3 className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
+                {CAP_RATE_JUSTIFICATION_HEADING}
+              </h3>
+              <Prose text={capJust.text.trim()} />
+            </Keep>
+          );
+        })()}
         {showMarketRec ? (
           <Keep>
             <h3 className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>Reconciliation of the market approach</h3>
@@ -1688,23 +1709,12 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
             <Prose text={withoutSourceNotes(draft.narrative.dcfApproach || "", printedSales)} />
           </Keep>
         ) : null}
-        {isImprovedCommercialOrIndustrial(v) && (() => {
-          const capJust = effectiveCapRateJustification(printedSales, m);
-          if (capJust.isDeleted || !capJust.text.trim()) return null;
-          return (
-            <Keep>
-              <h3 className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
-                Capitalisation-rate justification
-              </h3>
-              <Prose text={capJust.text.trim()} />
-            </Keep>
-          );
-        })()}
         {(m.ciCapRate || m.ciAdoptedRentPerM2 || m.ciAdoptedValueOverride || m.ciPassingRentOverride || m.ciStartingRent || m.ciLeaseStartDate) && m.printCapTable !== false ? (
           <div className="report-keep-block">
             <h3 id="exam-8-cap" className="report-h2 report-heading-lead mt-4 text-[0.95rem] font-semibold" style={{ color: TEAL }}>
               Capitalisation method
             </h3>
+            {capCrossRef ? <Para>{capCrossRef}</Para> : null}
             <table className="mt-2 w-full border-collapse text-xs">
               <tbody>
                 {capPrintRows(m, v).map((row) => (
@@ -1719,6 +1729,9 @@ export function ShawnExamPreview({ draft }: { draft: ReportDraft }) {
               <Prose text={withoutSourceNotes(draft.narrative.capitalisationApproach, printedSales)} />
             ) : null}
           </div>
+        ) : null}
+        {showIncome && capCrossRef && !((m.ciCapRate || m.ciAdoptedRentPerM2 || m.ciAdoptedValueOverride || m.ciPassingRentOverride || m.ciStartingRent || m.ciLeaseStartDate) && m.printCapTable !== false) ? (
+          <Para>{capCrossRef}</Para>
         ) : null}
         {showIncomeRec ? (
           <Keep>

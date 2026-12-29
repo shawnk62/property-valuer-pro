@@ -630,6 +630,22 @@ export function effectiveCapRateJustification(
   return { text, autoText, isManual, isDeleted, isAccepted };
 }
 
+export const CAP_RATE_JUSTIFICATION_HEADING = "Capitalisation-rate justification";
+
+export function buildCapRateCrossReference(
+  justification: Pick<ReturnType<typeof effectiveCapRateJustification>, "text" | "isDeleted">,
+  adoptedCapRate: string | null | undefined,
+  section: string,
+): string {
+  if (justification.isDeleted || !justification.text.trim() || !section.trim()) return "";
+  const target = `Section ${section.trim()} (${CAP_RATE_JUSTIFICATION_HEADING})`;
+  const rate = parseNum(adoptedCapRate);
+  if (rate != null && rate > 0) {
+    return `The adopted capitalisation rate of ${formatYieldNumber(rate)} is derived from the analysed sales yields at ${target}.`;
+  }
+  return `The derivation of the capitalisation rate from the analysed sales yields is set out at ${target}.`;
+}
+
 // ============================================================================
 // 3. Adopted metrics summary table
 // ============================================================================
