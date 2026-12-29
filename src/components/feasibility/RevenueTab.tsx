@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,9 +18,9 @@ import {
   sellItemGross,
   type BuildToHoldItem,
   type BuildToSellItem,
-  type DevelopmentType,
   type FeasibilityScenario,
   type GstBasis,
+  type HoldDisposition,
   type RevenueItem,
 } from "@/lib/feasibility";
 import { formatAud, parseNumber, parseOptionalNumber } from "./formatters";
@@ -60,8 +60,10 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
       outgoingsPerM2Pa: 85,
       capRatePct: 6.5,
       vacancyPct: 4,
+      lettingUpVacancyMonths: 3,
       leasingIncentiveMonths: 6,
       lettingFeePct: 12,
+      disposition: "retain",
     });
     onChange({ ...scenario, revenueItems: [...scenario.revenueItems, item] });
   };
@@ -74,33 +76,29 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
     .map((item, idx) => ({ item, idx }))
     .filter((e): e is { item: BuildToHoldItem; idx: number } => e.item.kind === "build-to-hold");
 
+  const commercialMarginSchemeUsed =
+    scenario.developmentType === "commercial" &&
+    scenario.revenueItems.some(
+      (it) =>
+        (it.kind === "build-to-sell" && it.gstBasis === "margin-scheme") ||
+        (it.kind === "build-to-hold" && it.disposition === "sell" && it.valuationGstBasis === "margin-scheme"),
+    );
+
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {commercialMarginSchemeUsed ? (
+        <div className="flex items-start gap-2.5 rounded-md border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <div>
-            <CardTitle>Development Type &amp; Revenue Streams</CardTitle>
-            <CardDescription>
-              Combine build-to-sell stock (lots, townhouses, apartments, strata) and build-to-hold income assets in any scenario.
-            </CardDescription>
+            <p className="font-semibold">GST Margin Scheme Warning (Commercial Property)</p>
+            <p className="mt-0.5">
+              The GST Margin Scheme (Div 75) is generally only available where the land was acquired without a full GST input tax credit
+              (e.g. non-taxable supply or under the margin scheme). Most commercial/industrial acquisitions are taxable supplies and ineligible
+              for the margin scheme — confirm eligibility or switch to Standard GST (1/11th) or Exempt (going concern).
+            </p>
           </div>
-          <div className="w-full sm:w-56">
-            <Select
-              value={scenario.developmentType}
-              onValueChange={(v) => onChange({ ...scenario, developmentType: v as DevelopmentType })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="residential">Residential</SelectItem>
-                <SelectItem value="commercial">Commercial / Industrial</SelectItem>
-                <SelectItem value="mixed-use">Mixed-Use</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </CardHeader>
-      </Card>
+        </div>
+      ) : null}
 
       {/* Build-to-Sell */}
       <Card>
@@ -108,38 +106,35 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
           <div>
             <CardTitle className="text-base">Build-to-Sell Schedule</CardTitle>
             <CardDescription>
-              Prices are GST-inclusive where GST applies. Residential defaults to ATO GST Margin Scheme; commercial to Standard (1/11th).
+              GST-inclusive sale prices. Enter either Price / Unit or Rate ($/m²) × Area.
             </CardDescription>
           </div>
-          <Button size="sm" variant="outline" onClick={addSellItem}>
-            <Plus className="size-4" />
-            Add Sell Line
+          <Button size="sm" onClick={addSellItem}>
+            <Plus className="size-3.5" /> Add Sell Line
           </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           {sellEntries.length === 0 ? (
-            <p className="rounded-md border border-dashed border-border py-6 text-center text-sm text-muted-foreground">
-              No build-to-sell revenue lines yet. Click &ldquo;Add Sell Line&rdquo; to add lots, dwellings or strata units.
-            </p>
+            <p className="text-sm text-muted-foreground">No build-to-sell lines in this scenario.</p>
           ) : (
             sellEntries.map(({ item, idx }) => {
               const gross = sellItemGross(item);
               const priceMode = item.pricePerUnit != null ? "unit" : "m2";
               return (
-                <div key={idx} className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+                <div key={idx} className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline">Build-to-Sell</Badge>
+                      <Badge variant="secondary">Build-to-Sell</Badge>
                       <span className="text-sm font-semibold tabular-nums">Gross: {formatAud(gross)}</span>
                     </div>
-                    <Button variant="ghost" size="sm" onClick={() => removeItem(idx)}>
-                      <Trash2 className="size-4 text-destructive" />
+                    <Button variant="ghost" size="icon" onClick={() => removeItem(idx)} aria-label="Remove line">
+                      <Trash2 className="size-3.5 text-destructive" />
                     </Button>
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                      <Label>Line Name</Label>
+                    <div className="sm:col-span-2">
+                      <Label>Name / Product Type</Label>
                       <Input
                         value={item.name}
                         onChange={(e) => updateItem(idx, { ...item, name: e.target.value })}
@@ -155,7 +150,7 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                       />
                     </div>
                     <div>
-                      <Label>Area per Unit (m²)</Label>
+                      <Label>Area / Unit (m²)</Label>
                       <Input
                         type="number"
                         min={0}
@@ -169,6 +164,59 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                         }}
                       />
                     </div>
+
+                    <div>
+                      <Label>Pricing Mode</Label>
+                      <Select
+                        value={priceMode}
+                        onValueChange={(mode) => {
+                          const next = { ...item };
+                          if (mode === "unit") {
+                            const derived =
+                              item.pricePerM2 && item.areaM2 ? Math.round(item.pricePerM2 * item.areaM2) : 800_000;
+                            next.pricePerUnit = derived;
+                            delete next.pricePerM2;
+                          } else {
+                            const area = item.areaM2 || 100;
+                            next.areaM2 = area;
+                            next.pricePerM2 = item.pricePerUnit ? Math.round(item.pricePerUnit / area) : 8_000;
+                            delete next.pricePerUnit;
+                          }
+                          updateItem(idx, next);
+                        }}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="unit">Price / Unit ($)</SelectItem>
+                          <SelectItem value="m2">Rate ($/m²)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {priceMode === "unit" ? (
+                      <div>
+                        <Label>Price / Unit ($ incl. GST)</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={item.pricePerUnit ?? 0}
+                          onChange={(e) => updateItem(idx, { ...item, pricePerUnit: parseNumber(e.target.value) })}
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <Label>Rate ($/m² incl. GST)</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={item.pricePerM2 ?? 0}
+                          onChange={(e) => updateItem(idx, { ...item, pricePerM2: parseNumber(e.target.value) })}
+                        />
+                      </div>
+                    )}
+
                     <div>
                       <Label>GST Basis</Label>
                       <Select
@@ -179,105 +227,42 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="margin-scheme">GST Margin Scheme</SelectItem>
-                          <SelectItem value="standard">Standard GST (1/11th)</SelectItem>
-                          <SelectItem value="exempt">GST-Exempt / Going Concern</SelectItem>
+                          <SelectItem value="margin-scheme">Margin Scheme (Div 75)</SelectItem>
+                          <SelectItem value="standard">Standard (1/11th)</SelectItem>
+                          <SelectItem value="exempt">Exempt / Input-taxed</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
                     <div>
-                      <Label>Pricing Mode</Label>
-                      <Select
-                        value={priceMode}
-                        onValueChange={(mode) => {
-                          const next = { ...item };
-                          if (mode === "unit") {
-                            next.pricePerUnit =
-                              item.pricePerUnit ??
-                              Math.round((item.pricePerM2 ?? 0) * (item.areaM2 ?? 0));
-                            delete next.pricePerM2;
-                          } else {
-                            next.pricePerM2 =
-                              item.pricePerM2 ??
-                              (item.areaM2 && item.areaM2 > 0
-                                ? Math.round((item.pricePerUnit ?? 0) / item.areaM2)
-                                : 0);
-                            delete next.pricePerUnit;
-                          }
-                          updateItem(idx, next);
-                        }}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="unit">$ per Unit</SelectItem>
-                          <SelectItem value="m2">$ per m²</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div>
-                      <Label>{priceMode === "unit" ? "Price / Unit ($)" : "Price / m² ($)"}</Label>
+                      <Label>Pre-sold Units</Label>
                       <Input
                         type="number"
                         min={0}
-                        value={priceMode === "unit" ? (item.pricePerUnit ?? 0) : (item.pricePerM2 ?? 0)}
-                        onChange={(e) => {
-                          const n = parseNumber(e.target.value);
-                          if (priceMode === "unit") {
-                            const next = { ...item, pricePerUnit: n };
-                            delete next.pricePerM2;
-                            updateItem(idx, next);
-                          } else {
-                            const next = { ...item, pricePerM2: n };
-                            delete next.pricePerUnit;
-                            updateItem(idx, next);
-                          }
-                        }}
+                        max={item.count}
+                        value={item.presaleCount ?? 0}
+                        onChange={(e) => updateItem(idx, { ...item, presaleCount: parseNumber(e.target.value) })}
                       />
                     </div>
 
                     <div>
-                      <Label>Pre-sale Count</Label>
+                      <Label>Sales Start (month)</Label>
                       <Input
                         type="number"
                         min={0}
-                        value={item.presaleCount ?? ""}
-                        onChange={(e) => {
-                          const v = parseOptionalNumber(e.target.value);
-                          const next = { ...item };
-                          if (v == null) delete next.presaleCount;
-                          else next.presaleCount = v;
-                          updateItem(idx, next);
-                        }}
+                        value={item.startSaleMonth ?? 0}
+                        onChange={(e) => updateItem(idx, { ...item, startSaleMonth: parseNumber(e.target.value) })}
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <Label>Sale Start (m)</Label>
-                        <Input
-                          type="number"
-                          min={0}
-                          value={item.startSaleMonth ?? 0}
-                          onChange={(e) =>
-                            updateItem(idx, { ...item, startSaleMonth: parseNumber(e.target.value) })
-                          }
-                        />
-                      </div>
-                      <div>
-                        <Label>Settle (m)</Label>
-                        <Input
-                          type="number"
-                          min={0}
-                          value={item.settlementMonth}
-                          onChange={(e) =>
-                            updateItem(idx, { ...item, settlementMonth: parseNumber(e.target.value) })
-                          }
-                        />
-                      </div>
+                    <div>
+                      <Label>Settlement (month)</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={item.settlementMonth}
+                        onChange={(e) => updateItem(idx, { ...item, settlementMonth: parseNumber(e.target.value) })}
+                      />
                     </div>
                   </div>
                 </div>
@@ -293,41 +278,42 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
           <div>
             <CardTitle className="text-base">Build-to-Hold / Income Capitalisation</CardTitle>
             <CardDescription>
-              Capitalises Net Operating Income (gross rent less vacancy &amp; outgoings) at the adopted cap rate, deducting leasing incentives and letting fees.
+              Capitalised value (ex-GST) = NOI ÷ Cap Rate − Letting-up Vacancy − Leasing Incentives − Letting Fee.
+              Retained assets incur no sale GST, selling commission, or selling legal fees.
             </CardDescription>
           </div>
           <Button size="sm" variant="outline" onClick={addHoldItem}>
-            <Plus className="size-4" />
-            Add Hold Asset
+            <Plus className="size-3.5" /> Add Hold Asset
           </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           {holdEntries.length === 0 ? (
-            <p className="rounded-md border border-dashed border-border py-6 text-center text-sm text-muted-foreground">
-              No build-to-hold assets. Click &ldquo;Add Hold Asset&rdquo; for commercial, industrial or retail income components.
-            </p>
+            <p className="text-sm text-muted-foreground">No build-to-hold income assets in this scenario.</p>
           ) : (
             holdEntries.map(({ item, idx }) => {
               const val = holdItemValuation(item);
+              const disposition: HoldDisposition = item.disposition ?? "retain";
               return (
-                <div key={idx} className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+                <div key={idx} className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="secondary">Build-to-Hold</Badge>
-                      <span className="text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <Badge variant={disposition === "retain" ? "secondary" : "outline"}>
+                        {disposition === "retain" ? "Build-to-Hold (Retained)" : "Build-to-Hold (Sell on Completion)"}
+                      </Badge>
+                      <span className="text-muted-foreground tabular-nums">
                         NOI: <strong className="text-foreground">{formatAud(val.netOperatingIncome)}/yr</strong>
                       </span>
-                      <span className="text-sm font-semibold tabular-nums">
-                        Capitalised Value: {formatAud(val.value)}
+                      <span className="text-muted-foreground tabular-nums">
+                        End Value (ex-GST): <strong className="text-foreground">{formatAud(val.value)}</strong>
                       </span>
                     </div>
-                    <Button variant="ghost" size="sm" onClick={() => removeItem(idx)}>
-                      <Trash2 className="size-4 text-destructive" />
+                    <Button variant="ghost" size="icon" onClick={() => removeItem(idx)} aria-label="Remove line">
+                      <Trash2 className="size-3.5 text-destructive" />
                     </Button>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                    <div className="lg:col-span-2">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="sm:col-span-2">
                       <Label>Asset Name</Label>
                       <Input
                         value={item.name}
@@ -335,7 +321,22 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                       />
                     </div>
                     <div>
-                      <Label>NLA (m²)</Label>
+                      <Label>Disposition</Label>
+                      <Select
+                        value={disposition}
+                        onValueChange={(v) => updateItem(idx, { ...item, disposition: v as HoldDisposition })}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="retain">Retain (Hold Asset)</SelectItem>
+                          <SelectItem value="sell">Sell on Completion</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label>GLA / NLA (m²)</Label>
                       <Input
                         type="number"
                         min={0}
@@ -343,41 +344,37 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                         onChange={(e) => updateItem(idx, { ...item, nlaM2: parseNumber(e.target.value) })}
                       />
                     </div>
+
                     <div>
-                      <Label>Gross Rent ($/m²/yr)</Label>
+                      <Label>Gross Rent ($/m² p.a.)</Label>
                       <Input
                         type="number"
                         min={0}
                         value={item.grossRentPerM2Pa}
-                        onChange={(e) =>
-                          updateItem(idx, { ...item, grossRentPerM2Pa: parseNumber(e.target.value) })
-                        }
+                        onChange={(e) => updateItem(idx, { ...item, grossRentPerM2Pa: parseNumber(e.target.value) })}
                       />
                     </div>
                     <div>
-                      <Label>Outgoings ($/m²/yr)</Label>
+                      <Label>Outgoings ($/m² p.a.)</Label>
                       <Input
                         type="number"
                         min={0}
                         value={item.outgoingsPerM2Pa ?? 0}
-                        onChange={(e) =>
-                          updateItem(idx, { ...item, outgoingsPerM2Pa: parseNumber(e.target.value) })
-                        }
+                        onChange={(e) => updateItem(idx, { ...item, outgoingsPerM2Pa: parseNumber(e.target.value) })}
                       />
                     </div>
-
                     <div>
                       <Label>Cap Rate (%)</Label>
                       <Input
                         type="number"
-                        step="0.05"
-                        min={0.1}
+                        step="0.25"
+                        min={0.5}
                         value={item.capRatePct}
-                        onChange={(e) => updateItem(idx, { ...item, capRatePct: parseNumber(e.target.value) })}
+                        onChange={(e) => updateItem(idx, { ...item, capRatePct: parseNumber(e.target.value, 6.5) })}
                       />
                     </div>
                     <div>
-                      <Label>Vacancy (%)</Label>
+                      <Label>Structural Vacancy (%)</Label>
                       <Input
                         type="number"
                         step="0.5"
@@ -386,10 +383,24 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                         onChange={(e) => updateItem(idx, { ...item, vacancyPct: parseNumber(e.target.value) })}
                       />
                     </div>
+
                     <div>
-                      <Label>Incentive (months)</Label>
+                      <Label>Letting-Up Vacancy (months)</Label>
                       <Input
                         type="number"
+                        step="0.5"
+                        min={0}
+                        value={item.lettingUpVacancyMonths ?? 0}
+                        onChange={(e) =>
+                          updateItem(idx, { ...item, lettingUpVacancyMonths: parseNumber(e.target.value) })
+                        }
+                      />
+                    </div>
+                    <div>
+                      <Label>Leasing Incentives (months)</Label>
+                      <Input
+                        type="number"
+                        step="0.5"
                         min={0}
                         value={item.leasingIncentiveMonths ?? 0}
                         onChange={(e) =>
@@ -398,7 +409,7 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                       />
                     </div>
                     <div>
-                      <Label>Letting Fee (%)</Label>
+                      <Label>Letting Fee (% of gross rent)</Label>
                       <Input
                         type="number"
                         step="0.5"
@@ -419,24 +430,32 @@ export function RevenueTab({ scenario, onChange }: RevenueTabProps) {
                           }
                         />
                       </div>
-                      <div>
-                        <Label>GST</Label>
-                        <Select
-                          value={item.valuationGstBasis}
-                          onValueChange={(v) =>
-                            updateItem(idx, { ...item, valuationGstBasis: v as GstBasis })
-                          }
-                        >
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="exempt">Exempt</SelectItem>
-                            <SelectItem value="standard">Standard</SelectItem>
-                            <SelectItem value="margin-scheme">Margin</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      {disposition === "sell" ? (
+                        <div>
+                          <Label>Sale GST</Label>
+                          <Select
+                            value={item.valuationGstBasis}
+                            onValueChange={(v) =>
+                              updateItem(idx, { ...item, valuationGstBasis: v as GstBasis })
+                            }
+                          >
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="exempt">Exempt (GC)</SelectItem>
+                              <SelectItem value="standard">Standard</SelectItem>
+                              <SelectItem value="margin-scheme">Margin</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col justify-end">
+                          <span className="rounded-md border border-border bg-background px-2 py-2 text-[11px] text-muted-foreground">
+                            No Sale GST
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

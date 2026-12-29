@@ -3,13 +3,16 @@
  *
  * - Month-by-month schedule from month 0 to the end of the program.
  * - Construction drawn on a normalised curve (S-curve, linear, front-loaded, back-loaded), with optional escalation.
+ *   Escalation also flows through to percentage-based consultant fees and auto-calculated QLeave.
+ * - GST cash-flow lag applies only to taxable costs (excludes Div 81 GST-free statutory fees, council/water rates,
+ *   land tax and transfer duty) and non-withheld sales (residential sales use ATO GST-at-settlement withholding: 0 lag).
  * - Equity-first then senior-debt waterfall, facility limit = min(LVR × Net GRV, LTC × TDC excluding finance).
- * - Interest compounds monthly on drawn debt; line fee accrues on the undrawn limit. Both capitalised by default.
- * - Unlevered project cash flows exclude financing. Equity cash flows are the levered view.
+ * - Capitalised interest and undrawn line fees are capped at facilityLimit; any excess is flagged and funded by equity.
  */
 
 import {
   drawdownWeights,
+  hasItemisedConsultants,
   landTaxAssessmentMonths,
   programMonths,
   safeDiv,
@@ -19,7 +22,7 @@ import {
   type ResolvedContext,
   type RevenueSummary,
 } from "./model";
-import { finite, nonNegative, GST_RATE } from "./qldStatutory";
+import { finite, nonNegative, qleaveLevy, GST_RATE } from "./qldStatutory";
 import type { FeasibilityScenario } from "./types";
 
 export interface MonthlyCashFlow {
@@ -30,7 +33,7 @@ export interface MonthlyCashFlow {
   statutory: number;
   holding: number;
   selling: number;
-  /** GST paid on costs (only when a GST cash-flow lag is modelled). */
+  /** GST paid on taxable costs (only when a GST cash-flow lag is modelled). */
   gstPaidOnCosts: number;
   /** Input tax credits refunded (only when a GST cash-flow lag is modelled). */
   gstCreditsReceived: number;
@@ -61,6 +64,8 @@ export interface DcfResult {
   costs: CostSummary;
   totalMonths: number;
   facilityLimit: number | null;
+  /** True if capitalised interest/line fees reached facilityLimit and excess was funded by equity. */
+  facilityLimitBreached: boolean;
   committedEquity: number;
   peakDebt: number;
   peakEquity: number;
@@ -72,11 +77,14 @@ export interface DcfResult {
   leveredIrrPaPct: number | null;
   npv: number;
   discountRatePaPct: number;
+  /** Peak Debt / Net GRV (ex-GST), percent. */
   peakLvrPct: number | null;
+  /** Peak Debt / TDC excluding finance, percent (matches Max LTC cap denominator). */
   peakLtcPct: number | null;
   tdc: number;
   netProfit: number;
   marginOnCostPct: number | null;
+  /** Ex-GST Presales / Peak Debt, percent. */
   presaleDebtCoverPct: number | null;
   endingDebtBalance: number;
 }
@@ -152,7 +160,6 @@ export function monthlyIrr(cashFlows: number[]): number | null {
   }
   if (r > -0.9999 && Number.isFinite(r) && Math.abs(f(r)) < 1e-3) return r;
 
-  // Bisection fallback: scan for a sign change.
   const grid: number[] = [];
   for (let x = -0.99; x < 1; x += 0.01) grid.push(x);
   for (let x = 1; x <= 10; x += 0.25) grid.push(x);
@@ -199,6 +206,8 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
   const construction = new Array<number>(N).fill(0);
   const consultants = new Array<number>(N).fill(0);
   const statutory = new Array<number>(N).fill(0);
+  const holdingGstFree = new Array<number>(N).fill(0);
+  const holdingTaxable = new Array<number>(N).fill(0);
   const holding = new Array<number>(N).fill(0);
   const selling = new Array<number>(N).fill(0);
   const grossRev = new Array<number>(N).fill(0);
@@ -207,7 +216,7 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
   const landSettlement = Math.max(0, Math.round(finite(scenario.land.settlementMonth)));
   add(land, landSettlement, costs.landTotal);
 
-  // Construction draws.
+  // Construction draws with optional annual escalation.
   const cStart = Math.max(0, Math.round(finite(scenario.construction.startMonth)));
   const duration = Math.max(0, Math.round(finite(scenario.construction.durationMonths)));
   const weights = drawdownWeights(scenario.construction.drawdownCurve ?? "s-curve", duration);
@@ -222,42 +231,58 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
     }
   }
   const cEnd = cStart + Math.max(duration, 1) - (duration === 0 ? 0 : 1);
+  const constructionActual = construction.reduce((s, v) => s + v, 0);
+  const escRatio = costs.constructionTotal > 0 ? constructionActual / costs.constructionTotal : 1;
 
   // Consultants: spread from project start through construction end.
-  spread(consultants, 0, Math.max(0, cEnd), costs.consultants);
+  // Escalation flows through to percentage-based consultants (fixed itemised quotes do not auto-escalate).
+  const consultantsActual = hasItemisedConsultants(scenario) ? costs.consultants : costs.consultants * escRatio;
+  spread(consultants, 0, Math.max(0, cEnd), consultantsActual);
 
-  // Statutory: DA/BA at month 0, QLeave at construction start, infrastructure at construction completion.
+  // Statutory (Div 81 GST-free): DA/BA at month 0, QLeave at construction start (escalated if auto), infra at completion.
+  const qleaveActual =
+    scenario.statutory?.qleaveOverride != null
+      ? costs.qleave
+      : qleaveLevy((costs.constructionBase + costs.siteworksAndCivil) * escRatio);
   add(statutory, 0, costs.councilDaBaFees);
-  add(statutory, cStart, costs.qleave);
+  add(statutory, cStart, qleaveActual);
   add(statutory, cStart + duration, costs.infrastructureCharges);
 
-  // Holding: monthly rates etc. from the month after land settlement through project end; land tax at each 30 June.
-  const annualHolding =
-    nonNegative(scenario.holding?.councilRatesPa) +
-    nonNegative(scenario.holding?.waterRatesPa) +
-    nonNegative(scenario.holding?.insurancePa) +
-    nonNegative(scenario.holding?.securityAndMaintenancePa);
-  for (let m = landSettlement + 1; m <= baseMonths; m++) add(holding, m, annualHolding / 12);
+  // Holding: split Div 81 GST-free (council rates, water rates, land tax) from taxable (insurance, security/maintenance).
+  const annualGstFreeHolding =
+    nonNegative(scenario.holding?.councilRatesPa) + nonNegative(scenario.holding?.waterRatesPa);
+  const annualTaxableHolding =
+    nonNegative(scenario.holding?.insurancePa) + nonNegative(scenario.holding?.securityAndMaintenancePa);
+  for (let m = landSettlement + 1; m <= baseMonths; m++) {
+    add(holdingGstFree, m, annualGstFreeHolding / 12);
+    add(holdingTaxable, m, annualTaxableHolding / 12);
+  }
   if (costs.landTaxAnnual > 0) {
-    for (const m of landTaxAssessmentMonths(scenario, baseMonths)) add(holding, m, costs.landTaxAnnual);
+    for (const m of landTaxAssessmentMonths(scenario, baseMonths)) add(holdingGstFree, m, costs.landTaxAnnual);
+  }
+  for (let m = 0; m < N; m++) {
+    holding[m] = (holdingGstFree[m] ?? 0) + (holdingTaxable[m] ?? 0);
   }
 
-  // Selling: commission and legal at each realisation; marketing from first marketing month to last realisation.
+  // Selling & revenue: retained Build-to-Hold assets incur no selling commission, selling legal fees or sale GST.
+  // Residential build-to-sell GST is remitted at settlement by the purchaser (ATO Subdiv 14-E withholding: 0 lag).
   let marketingFrom = baseMonths;
   let marketingTo = 0;
+  const soldLines = revenue.lines.filter((l) => l.isSold);
   for (const line of revenue.lines) {
-    const share = revenue.grv > 0 ? line.grossValue / revenue.grv : 1 / Math.max(1, revenue.lines.length);
-    add(selling, line.realisationMonth, costs.agentCommission * share);
     add(grossRev, line.realisationMonth, line.grossValue);
-    add(gstRev, line.realisationMonth + gstLag, line.gst);
-    marketingFrom = Math.min(marketingFrom, line.marketingStartMonth);
-    marketingTo = Math.max(marketingTo, line.realisationMonth);
-  }
-  const legalTx = revenue.saleTransactions;
-  if (legalTx > 0) {
-    for (const line of revenue.lines) {
+    if (line.gst > 0) {
+      const revGstMonth = line.isResidentialWithholding ? line.realisationMonth : line.realisationMonth + gstLag;
+      add(gstRev, revGstMonth, line.gst);
+    }
+    if (line.isSold) {
+      const share =
+        revenue.sellableGrv > 0 ? line.grossValue / revenue.sellableGrv : 1 / Math.max(1, soldLines.length);
+      add(selling, line.realisationMonth, costs.agentCommission * share);
       const tx = line.kind === "build-to-sell" ? line.units : 1;
       add(selling, line.realisationMonth, nonNegative(scenario.selling?.legalPerSale) * tx);
+      marketingFrom = Math.min(marketingFrom, line.marketingStartMonth);
+      marketingTo = Math.max(marketingTo, line.realisationMonth);
     }
   }
   if (costs.marketing > 0) {
@@ -265,15 +290,14 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
     else spread(selling, marketingFrom, marketingTo, costs.marketing);
   }
 
-  // GST cash-flow lag on costs: pay GST with costs, recover credits after the lag.
+  // GST cash-flow lag on TAXABLE costs only (excludes land/stamp duty, Div 81 statutory, council/water rates, land tax).
   const gstPaid = new Array<number>(N).fill(0);
   const gstCredits = new Array<number>(N).fill(0);
   if (gstLag > 0) {
     for (let m = 0; m < N; m++) {
-      const costEx =
-        (construction[m] ?? 0) + (consultants[m] ?? 0) + (statutory[m] ?? 0) + (holding[m] ?? 0) + (selling[m] ?? 0);
-      // Land is often a GST-free supply of residential premises / margin scheme input; exclude land from ITC timing.
-      const gst = costEx * GST_RATE;
+      const taxableCostEx =
+        (construction[m] ?? 0) + (consultants[m] ?? 0) + (holdingTaxable[m] ?? 0) + (selling[m] ?? 0);
+      const gst = taxableCostEx * GST_RATE;
       gstPaid[m] = gst;
       add(gstCredits, m + gstLag, gst);
     }
@@ -294,11 +318,13 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
   }
 
   const f = scenario.funding ?? {};
-  const tdcExFinance =
-    costs.landTotal + costs.constructionTotal + costs.consultants + costs.statutoryTotal + costs.holdingTotal + costs.sellingTotal;
-  // Use actual (possibly escalated) construction in the LTC base.
-  const constructionActual = construction.reduce((s, v) => s + v, 0);
-  const tdcExFinanceActual = tdcExFinance - costs.constructionTotal + constructionActual;
+  const tdcExFinanceActual =
+    land.reduce((s, v) => s + v, 0) +
+    constructionActual +
+    consultants.reduce((s, v) => s + v, 0) +
+    statutory.reduce((s, v) => s + v, 0) +
+    holding.reduce((s, v) => s + v, 0) +
+    selling.reduce((s, v) => s + v, 0);
 
   const caps: number[] = [];
   if (f.seniorDebtMaxLvrPct != null && Number.isFinite(f.seniorDebtMaxLvrPct)) {
@@ -326,6 +352,7 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
     let totalInterest = 0;
     let totalLineFees = 0;
     let shortfallTotal = 0;
+    let facilityLimitBreached = false;
     const months: MonthlyCashFlow[] = [];
     const equityFlows: number[] = [];
 
@@ -348,10 +375,22 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
       }
       cash -= fees;
 
-      // Capitalise opening-balance interest and line fees before applying this month's cash,
-      // so settlement proceeds repay interest accrued in the settlement month.
+      // Capitalise opening-balance interest and line fees up to facilityLimit.
+      // Any excess above facilityLimit is flagged and pushed into cash to be funded by equity.
       if (capitalise) {
-        debt += interest + lineFee;
+        const capCharge = interest + lineFee;
+        if (facilityLimit != null) {
+          const capHeadroom = Math.max(0, facilityLimit - debt);
+          const capToDebt = Math.min(capHeadroom, capCharge);
+          const capExcess = capCharge - capToDebt;
+          debt += capToDebt;
+          if (capExcess > 1e-6) {
+            facilityLimitBreached = true;
+            cash -= capExcess;
+          }
+        } else {
+          debt += capCharge;
+        }
       }
 
       if (cash < 0) {
@@ -426,6 +465,7 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
       totalInterest,
       totalLineFees,
       shortfallTotal,
+      facilityLimitBreached,
       debt,
     };
   };
@@ -436,7 +476,6 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
   } else if (facilityLimit == null) {
     committedEquity = 0;
   } else {
-    // Auto-calculate minimum equity-first contribution so debt stays within facilityLimit with no shortfall.
     const zeroPass = simulateWaterfall(0);
     if (zeroPass.shortfallTotal <= 1e-6 && zeroPass.peakDebt <= facilityLimit + 1e-6) {
       committedEquity = 0;
@@ -458,26 +497,35 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
   }
 
   const sim = simulateWaterfall(committedEquity);
-  const { months, equityFlows, peakDebt, peakEquity, totalInterest, totalLineFees, shortfallTotal, debt } = sim;
+  const {
+    months,
+    equityFlows,
+    peakDebt,
+    peakEquity,
+    totalInterest,
+    totalLineFees,
+    shortfallTotal,
+    facilityLimitBreached,
+    debt,
+  } = sim;
 
   const financeCosts = totalInterest + totalLineFees + establishmentFee + valuationAndQsFees;
-  const totalCosts =
-    land.reduce((s, v) => s + v, 0) +
-    constructionActual +
-    consultants.reduce((s, v) => s + v, 0) +
-    statutory.reduce((s, v) => s + v, 0) +
-    holding.reduce((s, v) => s + v, 0) +
-    selling.reduce((s, v) => s + v, 0) +
-    financeCosts;
+  const totalCosts = tdcExFinanceActual + financeCosts;
   const netProfit = revenue.grv - revenue.gst - totalCosts;
   const discount = scenario.hurdles?.discountRatePaPct ?? 15;
 
   return {
     months,
     revenue,
-    costs,
+    costs: {
+      ...costs,
+      consultants: consultantsActual,
+      qleave: qleaveActual,
+      statutoryTotal: costs.councilDaBaFees + costs.infrastructureCharges + qleaveActual,
+    },
     totalMonths,
     facilityLimit,
+    facilityLimitBreached,
     committedEquity,
     peakDebt,
     peakEquity,
@@ -493,8 +541,9 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
       const r = safeDiv(peakDebt, revenue.netGrv);
       return r == null ? null : r * 100;
     })(),
+    // Consistent with seniorDebtMaxLtcPct cap denominator (TDC excluding finance).
     peakLtcPct: (() => {
-      const r = safeDiv(peakDebt, totalCosts);
+      const r = safeDiv(peakDebt, tdcExFinanceActual);
       return r == null ? null : r * 100;
     })(),
     tdc: totalCosts,
@@ -503,8 +552,9 @@ export function runDcfFeasibility(scenario: FeasibilityScenario, options: DcfOpt
       const r = safeDiv(netProfit, totalCosts);
       return r == null ? null : r * 100;
     })(),
+    // Consistent ex-GST presales against ex-GST peak debt.
     presaleDebtCoverPct: (() => {
-      const r = safeDiv(revenue.presaleValue, peakDebt);
+      const r = safeDiv(revenue.presaleNetValue, peakDebt);
       return r == null ? null : r * 100;
     })(),
     endingDebtBalance: debt,

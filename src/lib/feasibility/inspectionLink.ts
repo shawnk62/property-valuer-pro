@@ -1,6 +1,6 @@
 /**
  * Helpers for linking a feasibility study to an existing inspection / valuation report.
- * Pure mapping only — no database access. Phase 2/3 supplies the Supabase rows.
+ * Pure mapping only — no database access.
  */
 
 import type {
@@ -95,11 +95,12 @@ function mapComparable(raw: unknown, index: number): LinkedComparableSnapshot | 
     id: text(r["id"]) ?? "sale-" + String(index + 1),
     address,
   };
-  const saleDate = text(r["saleDate"]);
-  const salePrice = numeric(r["salePrice"]);
+  // Supports both ComparableSale (saleDate, salePrice, comments) and ciLandSales (date, price, notes).
+  const saleDate = text(r["saleDate"]) ?? text(r["date"]);
+  const salePrice = numeric(r["salePrice"]) ?? numeric(r["price"]);
   const landArea = numeric(r["landArea"]);
   const unit = (text(r["landUnit"]) ?? "m2").toLowerCase();
-  const comments = text(r["comments"]);
+  const comments = text(r["comments"]) ?? text(r["notes"]);
   if (saleDate) snap.saleDate = saleDate;
   if (salePrice != null) snap.salePrice = salePrice;
   if (landArea != null) snap.landAreaM2 = unit === "ha" ? landArea * 10000 : landArea;
@@ -117,11 +118,12 @@ function mapLease(raw: unknown, index: number): LinkedLeaseSnapshot | null {
     id: text(r["id"]) ?? "lease-" + String(index + 1),
     address,
   };
+  // Supports both generic lease records and ReportMeta.ciLeaseComps (nla, leaseAmount, netRentPerM2, date, notes).
   const area = numeric(r["areaM2"]) ?? numeric(r["nla"]) ?? numeric(r["area"]);
-  const rent = numeric(r["netRentPa"]) ?? numeric(r["netRent"]) ?? numeric(r["rentPa"]);
-  const rate = numeric(r["netRentPerM2Pa"]) ?? numeric(r["rentPerM2"]);
+  const rent = numeric(r["netRentPa"]) ?? numeric(r["leaseAmount"]) ?? numeric(r["netRent"]) ?? numeric(r["rentPa"]);
+  const rate = numeric(r["netRentPerM2Pa"]) ?? numeric(r["netRentPerM2"]) ?? numeric(r["rentPerM2"]);
   const leaseDate = text(r["leaseDate"]) ?? text(r["date"]);
-  const comments = text(r["comments"]);
+  const comments = text(r["comments"]) ?? text(r["notes"]);
   if (area != null) snap.areaM2 = area;
   if (rent != null) snap.netRentPa = rent;
   if (rate != null) snap.netRentPerM2Pa = rate;
@@ -171,33 +173,53 @@ export function snapshotFromInspection(
   return snap;
 }
 
-/** Copy snapshot site details onto the study envelope without overwriting values the user already entered. */
+export interface SiteFromSnapshotOptions {
+  /** When true, inspection site details overwrite existing values (used for preset studies or explicit re-import). */
+  overwrite?: boolean;
+}
+
+/** Copy snapshot site details onto the study envelope. Overwrites existing values only when `overwrite: true`. */
 export function siteFromSnapshot(
   snapshot: LinkedInspectionSnapshot,
   existing: SitePlanningEnvelope = {},
+  options: SiteFromSnapshotOptions = {},
 ): SitePlanningEnvelope {
+  const overwrite = Boolean(options.overwrite);
   const site: SitePlanningEnvelope = { ...existing };
-  if (site.address == null) {
-    const parts = [snapshot.address, snapshot.suburb, snapshot.state, snapshot.postcode].filter(
-      (p): p is string => Boolean(p),
-    );
-    if (parts.length) site.address = parts.join(", ");
+  const parts = [snapshot.address, snapshot.suburb, snapshot.state, snapshot.postcode].filter(
+    (p): p is string => Boolean(p),
+  );
+  if (parts.length && (overwrite || site.address == null || site.address.trim() === "")) {
+    site.address = parts.join(", ");
   }
-  if (site.siteAreaM2 == null && snapshot.siteAreaM2 != null) site.siteAreaM2 = snapshot.siteAreaM2;
-  if (site.zoning == null && snapshot.zoning != null) site.zoning = snapshot.zoning;
+  if (snapshot.siteAreaM2 != null && (overwrite || site.siteAreaM2 == null)) {
+    site.siteAreaM2 = snapshot.siteAreaM2;
+  }
+  if (snapshot.zoning != null && (overwrite || site.zoning == null || site.zoning.trim() === "")) {
+    site.zoning = snapshot.zoning;
+  }
   return site;
+}
+
+export interface LinkStudyOptions {
+  /** Force overwriting existing site fields with the inspection's site data. */
+  overwriteSite?: boolean;
 }
 
 export function linkStudyToInspection(
   study: FeasibilityStudy,
   snapshot: LinkedInspectionSnapshot,
+  options: LinkStudyOptions = {},
 ): FeasibilityStudy {
+  // Studies created from presets carry placeholder site values; allow inspection site import to replace them.
+  const shouldOverwrite = Boolean(options.overwriteSite || study.presetOrigin);
   return {
     ...study,
     linkedInspectionId: snapshot.inspectionId,
     linkedInspectionLabel: snapshot.label,
     linkedInspectionSnapshot: snapshot,
-    site: siteFromSnapshot(snapshot, study.site),
+    presetOrigin: null,
+    site: siteFromSnapshot(snapshot, study.site, { overwrite: shouldOverwrite }),
   };
 }
 

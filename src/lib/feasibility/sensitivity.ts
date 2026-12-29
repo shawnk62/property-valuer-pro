@@ -1,5 +1,6 @@
 /**
  * Sensitivity, break-even and scenario comparison for feasibility studies.
+ * Includes Static (MDC, Profit, RLV) and DCF (Levered IRR, NPV) metrics plus Cap Rate sensitivity for Build-to-Hold.
  */
 
 import { runDcfFeasibility, type DcfResult } from "./dcfEngine";
@@ -7,7 +8,7 @@ import { runStaticFeasibility, solveResidualLandValue, type StaticResult } from 
 import type { ResolvedContext } from "./model";
 import type { FeasibilityScenario, RevenueItem } from "./types";
 
-export type SensitivityMetric = "mdcPct" | "profit" | "rlv";
+export type SensitivityMetric = "mdcPct" | "profit" | "rlv" | "leveredIrrPaPct" | "npv";
 
 export interface SensitivityPoint {
   label: string;
@@ -15,6 +16,8 @@ export interface SensitivityPoint {
   mdcPct: number | null;
   profit: number;
   rlv: number;
+  leveredIrrPaPct: number | null;
+  npv: number;
 }
 
 function scaleRevenue(scenario: FeasibilityScenario, factor: number): FeasibilityScenario {
@@ -25,7 +28,6 @@ function scaleRevenue(scenario: FeasibilityScenario, factor: number): Feasibilit
       if (next.pricePerM2 != null) next.pricePerM2 = next.pricePerM2 * factor;
       return next;
     }
-    // Hold value scales with rent; scale rent and outgoings so NOI scales proportionally.
     return {
       ...item,
       grossRentPerM2Pa: item.grossRentPerM2Pa * factor,
@@ -49,6 +51,14 @@ function shiftInterest(scenario: FeasibilityScenario, deltaPctPoints: number): F
     ...scenario,
     funding: { ...(scenario.funding ?? {}), interestRatePa: Math.max(0, current + deltaPctPoints) },
   };
+}
+
+function shiftCapRate(scenario: FeasibilityScenario, deltaPctPoints: number): FeasibilityScenario {
+  const revenueItems: RevenueItem[] = scenario.revenueItems.map((item) => {
+    if (item.kind !== "build-to-hold") return item;
+    return { ...item, capRatePct: Math.max(0.5, item.capRatePct + deltaPctPoints) };
+  });
+  return { ...scenario, revenueItems };
 }
 
 function delayProgram(scenario: FeasibilityScenario, months: number): FeasibilityScenario {
@@ -78,8 +88,17 @@ function delayProgram(scenario: FeasibilityScenario, months: number): Feasibilit
 
 function point(label: string, change: number, scenario: FeasibilityScenario, ctx: ResolvedContext): SensitivityPoint {
   const r = runStaticFeasibility(scenario, ctx);
+  const d = runDcfFeasibility(scenario, ctx);
   const rlv = solveResidualLandValue(scenario, ctx);
-  return { label, change, mdcPct: r.marginOnCostPct, profit: r.netProfit, rlv: rlv.residualLandValue };
+  return {
+    label,
+    change,
+    mdcPct: r.marginOnCostPct,
+    profit: r.netProfit,
+    rlv: rlv.residualLandValue,
+    leveredIrrPaPct: d.leveredIrrPaPct,
+    npv: d.npv,
+  };
 }
 
 export interface OneWaySensitivity {
@@ -87,6 +106,8 @@ export interface OneWaySensitivity {
   constructionCost: SensitivityPoint[];
   interestRate: SensitivityPoint[];
   programDelay: SensitivityPoint[];
+  /** Cap-rate sensitivity (±25 bps, ±50 bps) when Build-to-Hold items exist; empty otherwise. */
+  capRate: SensitivityPoint[];
 }
 
 export function oneWaySensitivity(scenario: FeasibilityScenario, ctx: ResolvedContext = {}): OneWaySensitivity {
@@ -94,6 +115,9 @@ export function oneWaySensitivity(scenario: FeasibilityScenario, ctx: ResolvedCo
   const costChanges = [-5, 0, 5, 10, 15];
   const rateChanges = [-1, 0, 1, 2];
   const delays = [0, 3, 6];
+  const capChanges = [-0.5, -0.25, 0, 0.25, 0.5];
+  const hasHold = scenario.revenueItems.some((it) => it.kind === "build-to-hold");
+
   return {
     grv: grvChanges.map((c) => point(`GRV ${c > 0 ? "+" : ""}${c}%`, c, scaleRevenue(scenario, 1 + c / 100), ctx)),
     constructionCost: costChanges.map((c) =>
@@ -103,6 +127,11 @@ export function oneWaySensitivity(scenario: FeasibilityScenario, ctx: ResolvedCo
       point(`Interest ${c > 0 ? "+" : ""}${c}%`, c, shiftInterest(scenario, c), ctx),
     ),
     programDelay: delays.map((c) => point(`Delay +${c} months`, c, delayProgram(scenario, c), ctx)),
+    capRate: hasHold
+      ? capChanges.map((c) =>
+          point(`Cap Rate ${c > 0 ? "+" : ""}${c.toFixed(2)}%`, c, shiftCapRate(scenario, c), ctx),
+        )
+      : [],
   };
 }
 
@@ -112,6 +141,8 @@ export interface MatrixCell {
   mdcPct: number | null;
   profit: number;
   rlv: number;
+  leveredIrrPaPct: number | null;
+  npv: number;
 }
 
 export interface TwoWayMatrix {
@@ -128,6 +159,7 @@ export function twoWaySensitivity(scenario: FeasibilityScenario, ctx: ResolvedCo
     constructionChangesPct.map((c) => {
       const s = scaleConstruction(scaleRevenue(scenario, 1 + g / 100), 1 + c / 100);
       const r = runStaticFeasibility(s, ctx);
+      const d = runDcfFeasibility(s, ctx);
       const rlv = solveResidualLandValue(s, ctx);
       return {
         grvChangePct: g,
@@ -135,6 +167,8 @@ export function twoWaySensitivity(scenario: FeasibilityScenario, ctx: ResolvedCo
         mdcPct: r.marginOnCostPct,
         profit: r.netProfit,
         rlv: rlv.residualLandValue,
+        leveredIrrPaPct: d.leveredIrrPaPct,
+        npv: d.npv,
       };
     }),
   );
@@ -158,7 +192,7 @@ function solveFactor(
   if (direction === "down") {
     let lo = 0;
     let hi = 1;
-    if (profitAt(lo) > 0) return null; // profit never reaches zero even at zero revenue
+    if (profitAt(lo) > 0) return null;
     for (let i = 0; i < 100; i++) {
       const mid = (lo + hi) / 2;
       if (profitAt(mid) > 0) hi = mid;
@@ -229,4 +263,4 @@ export function compareScenarios(
   });
 }
 
-export const sensitivityTransforms = { scaleRevenue, scaleConstruction, shiftInterest, delayProgram };
+export const sensitivityTransforms = { scaleRevenue, scaleConstruction, shiftInterest, shiftCapRate, delayProgram };

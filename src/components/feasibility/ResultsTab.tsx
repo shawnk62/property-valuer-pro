@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,6 +22,7 @@ import {
   type ResidualLandValueResult,
   type ResolvedContext,
   type SensitivityMetric,
+  type SensitivityPoint,
   type StaticResult,
 } from "@/lib/feasibility";
 import { formatAud, formatPct } from "./formatters";
@@ -54,8 +56,17 @@ export function ResultsTab({
   );
 
   const targetMdc = staticResult.targetMdcPct;
+  const targetIrr = scenario.hurdles?.targetIrrPaPct ?? 18;
+  const meetsTargetIrr =
+    dcfResult.leveredIrrPaPct != null && dcfResult.leveredIrrPaPct >= targetIrr - 1e-9;
 
-  const cellClass = (mdc: number | null) => {
+  const cellClass = (mdc: number | null, irr: number | null) => {
+    if (matrixMetric === "leveredIrrPaPct") {
+      if (irr == null) return "bg-muted/30 text-muted-foreground";
+      if (irr >= targetIrr) return "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
+      if (irr >= targetIrr * 0.75) return "bg-amber-500/15 text-amber-800 dark:text-amber-300";
+      return "bg-destructive/15 text-destructive";
+    }
     if (mdc == null) return "bg-muted/30 text-muted-foreground";
     if (mdc >= targetMdc) return "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
     if (mdc >= targetMdc * 0.75) return "bg-amber-500/15 text-amber-800 dark:text-amber-300";
@@ -70,15 +81,75 @@ export function ResultsTab({
     { label: "Construction Contingency", value: staticResult.costs.contingency },
     { label: "Professional Consultants", value: staticResult.costs.consultants },
     { label: "Council DA/BA & Infrastructure Charges", value: staticResult.costs.councilDaBaFees + staticResult.costs.infrastructureCharges },
-    { label: "QLD QLeave Levy", value: staticResult.costs.qleave },
+    { label: "QLD QLeave Levy (0.575%)", value: staticResult.costs.qleave },
     { label: "Holding Costs (Rates, Water, Insurance, Security)", value: staticResult.costs.holdingRatesAndOther },
     { label: `QLD Land Tax (${staticResult.costs.landTaxEvents} assessment${staticResult.costs.landTaxEvents === 1 ? "" : "s"})`, value: staticResult.costs.landTaxTotal },
     { label: "Selling & Marketing Costs", value: staticResult.costs.sellingTotal },
     { label: "Finance Costs (Static Estimate)", value: staticResult.finance.financeTotal },
   ];
 
+  // Totals for Monthly Cash Flow Schedule
+  const cfTotals = useMemo(() => {
+    return dcfResult.months.reduce(
+      (acc, m) => {
+        acc.land += m.land;
+        acc.construction += m.construction;
+        acc.consultantsAndStat += m.consultants + m.statutory;
+        acc.holdingAndSelling += m.holding + m.selling;
+        acc.gstCostNet += m.gstCreditsReceived - m.gstPaidOnCosts;
+        acc.gstSales += m.gstOnRevenue;
+        acc.netRevenue += m.netRevenue;
+        acc.projectCashFlow += m.projectCashFlow;
+        acc.equityCashFlow += m.equityCashFlow;
+        acc.interestAndFees += m.interestAccrued + m.lineFeeAccrued + m.financeFees;
+        return acc;
+      },
+      {
+        land: 0,
+        construction: 0,
+        consultantsAndStat: 0,
+        holdingAndSelling: 0,
+        gstCostNet: 0,
+        gstSales: 0,
+        netRevenue: 0,
+        projectCashFlow: 0,
+        equityCashFlow: 0,
+        interestAndFees: 0,
+      },
+    );
+  }, [dcfResult.months]);
+
+  const oneWayTables: [string, SensitivityPoint[]][] = [
+    ["GRV Sensitivity", oneWay.grv],
+    ["Construction Cost Sensitivity", oneWay.constructionCost],
+    ["Interest Rate Sensitivity", oneWay.interestRate],
+    ["Program Delay Sensitivity", oneWay.programDelay],
+    ...(oneWay.capRate.length > 0 ? [["Cap Rate Sensitivity (Build-to-Hold)", oneWay.capRate] as [string, SensitivityPoint[]]] : []),
+  ];
+
   return (
     <div className="space-y-6">
+      {/* Facility Limit / Equity Shortfall Warning */}
+      {dcfResult.facilityLimitBreached || dcfResult.equityShortfall > 0 ? (
+        <div className="flex items-start gap-2.5 rounded-md border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <div className="space-y-0.5">
+            <p className="font-semibold">Senior Debt Facility Cap Reached</p>
+            {dcfResult.facilityLimitBreached ? (
+              <p>
+                Capitalised interest and undrawn commitment fees reached the senior debt facility limit
+                ({formatAud(dcfResult.facilityLimit)}). Excess interest/fees were capped at the facility limit and funded by equity.
+              </p>
+            ) : null}
+            {dcfResult.equityShortfall > 0 ? (
+              <p>
+                Additional equity shortfall of <strong>{formatAud(dcfResult.equityShortfall)}</strong> is required above the committed equity contribution.
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {/* Static vs Monthly DCF Summary & TDC Breakdown */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -104,12 +175,17 @@ export function ResultsTab({
                   <TableCell className="text-right">{formatAud(dcfResult.revenue.grv)}</TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell>GST Payable</TableCell>
+                  <TableCell>GST Payable on Sales</TableCell>
                   <TableCell className="text-right">{formatAud(staticResult.gst)}</TableCell>
                   <TableCell className="text-right">{formatAud(dcfResult.revenue.gst)}</TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell>Net Realisation (ex-GST &amp; selling)</TableCell>
+                  <TableCell>Net GRV (ex-GST)</TableCell>
+                  <TableCell className="text-right">{formatAud(staticResult.revenue.netGrv)}</TableCell>
+                  <TableCell className="text-right">{formatAud(dcfResult.revenue.netGrv)}</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell>Net Realisation (ex-GST, net of selling)</TableCell>
                   <TableCell className="text-right">{formatAud(staticResult.netRealisation)}</TableCell>
                   <TableCell className="text-right">{formatAud(dcfResult.revenue.netGrv - dcfResult.costs.sellingTotal)}</TableCell>
                 </TableRow>
@@ -124,8 +200,18 @@ export function ResultsTab({
                   <TableCell className="text-right">{formatAud(dcfResult.netProfit)}</TableCell>
                 </TableRow>
                 <TableRow className="font-semibold">
-                  <TableCell>Margin on Cost (MDC %)</TableCell>
-                  <TableCell className="text-right">{formatPct(staticResult.marginOnCostPct)}</TableCell>
+                  <TableCell>
+                    Margin on Cost (MDC % · Target {targetMdc}%)
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <span>{formatPct(staticResult.marginOnCostPct)}</span>
+                    <Badge
+                      variant={staticResult.meetsTargetMdc ? "secondary" : "destructive"}
+                      className="ml-1.5 text-[10px]"
+                    >
+                      {staticResult.meetsTargetMdc ? "Pass" : "Below"}
+                    </Badge>
+                  </TableCell>
                   <TableCell className="text-right">{formatPct(dcfResult.marginOnCostPct)}</TableCell>
                 </TableRow>
                 <TableRow>
@@ -133,10 +219,22 @@ export function ResultsTab({
                   <TableCell className="text-right text-muted-foreground">—</TableCell>
                   <TableCell className="text-right">{formatPct(dcfResult.unleveredIrrPaPct)}</TableCell>
                 </TableRow>
-                <TableRow>
-                  <TableCell>Levered Equity IRR (% p.a.)</TableCell>
+                <TableRow className="font-semibold">
+                  <TableCell>
+                    Levered Equity IRR (% p.a. · Target {targetIrr}%)
+                  </TableCell>
                   <TableCell className="text-right text-muted-foreground">—</TableCell>
-                  <TableCell className="text-right">{formatPct(dcfResult.leveredIrrPaPct)}</TableCell>
+                  <TableCell className="text-right">
+                    <span>{formatPct(dcfResult.leveredIrrPaPct)}</span>
+                    {dcfResult.leveredIrrPaPct != null ? (
+                      <Badge
+                        variant={meetsTargetIrr ? "secondary" : "destructive"}
+                        className="ml-1.5 text-[10px]"
+                      >
+                        {meetsTargetIrr ? "Pass" : "Below"}
+                      </Badge>
+                    ) : null}
+                  </TableCell>
                 </TableRow>
                 <TableRow>
                   <TableCell>Unlevered NPV (@ {dcfResult.discountRatePaPct}%)</TableCell>
@@ -154,7 +252,7 @@ export function ResultsTab({
                   <TableCell className="text-right">{formatAud(dcfResult.peakEquity)}</TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell>Peak LVR / Peak LTC</TableCell>
+                  <TableCell>Peak LVR (Net GRV) / Peak LTC (TDC ex-fin)</TableCell>
                   <TableCell className="text-right">
                     {formatPct(staticResult.lvrPct, 1)} / {formatPct(staticResult.ltcPct, 1)}
                   </TableCell>
@@ -163,7 +261,7 @@ export function ResultsTab({
                   </TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell>Pre-sale Debt Cover</TableCell>
+                  <TableCell>Pre-sale Debt Cover (ex-GST)</TableCell>
                   <TableCell className="text-right">{formatPct(staticResult.presaleDebtCoverPct, 1)}</TableCell>
                   <TableCell className="text-right">{formatPct(dcfResult.presaleDebtCoverPct, 1)}</TableCell>
                 </TableRow>
@@ -255,15 +353,19 @@ export function ResultsTab({
           <div>
             <CardTitle className="text-base">Two-Way Sensitivity Matrix (GRV × Construction Cost)</CardTitle>
             <CardDescription>
-              Colour-coded against target MDC ({targetMdc}%): green ≥ target, amber ≥ {(targetMdc * 0.75).toFixed(1)}%, red below.
+              {matrixMetric === "leveredIrrPaPct"
+                ? `Colour-coded against target Equity IRR (${targetIrr}%): green ≥ target, amber ≥ ${(targetIrr * 0.75).toFixed(1)}%, red below.`
+                : `Colour-coded against target MDC (${targetMdc}%): green ≥ target, amber ≥ ${(targetMdc * 0.75).toFixed(1)}%, red below.`}
             </CardDescription>
           </div>
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {(
               [
                 ["mdcPct", "MDC %"],
                 ["profit", "Profit $"],
                 ["rlv", "RLV $"],
+                ["leveredIrrPaPct", "Lev. IRR %"],
+                ["npv", "DCF NPV $"],
               ] as const
             ).map(([k, label]) => (
               <Button
@@ -281,7 +383,7 @@ export function ResultsTab({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>GRV  Build Cost</TableHead>
+                <TableHead>GRV / Build Cost</TableHead>
                 {matrix.constructionChangesPct.map((c) => (
                   <TableHead key={c} className="text-right">
                     {c > 0 ? `+${c}%` : `${c}%`}
@@ -303,12 +405,16 @@ export function ResultsTab({
                           ? formatPct(cell.mdcPct)
                           : matrixMetric === "profit"
                             ? formatAud(cell.profit)
-                            : formatAud(cell.rlv);
+                            : matrixMetric === "rlv"
+                              ? formatAud(cell.rlv)
+                              : matrixMetric === "leveredIrrPaPct"
+                                ? formatPct(cell.leveredIrrPaPct)
+                                : formatAud(cell.npv);
                       const isBase = cell.grvChangePct === 0 && cell.constructionChangePct === 0;
                       return (
                         <TableCell
                           key={cell.constructionChangePct}
-                          className={`text-right ${cellClass(cell.mdcPct)} ${isBase ? "ring-2 ring-inset ring-foreground/40 font-semibold" : ""}`}
+                          className={`text-right ${cellClass(cell.mdcPct, cell.leveredIrrPaPct)} ${isBase ? "ring-2 ring-inset ring-foreground/40 font-semibold" : ""}`}
                         >
                           {val}
                         </TableCell>
@@ -322,21 +428,14 @@ export function ResultsTab({
         </CardContent>
       </Card>
 
-      {/* One-Way Sensitivities */}
+      {/* One-Way Sensitivities (Static + DCF + Cap Rate) */}
       <div className="grid gap-4 md:grid-cols-2">
-        {(
-          [
-            ["GRV Sensitivity", oneWay.grv],
-            ["Construction Cost Sensitivity", oneWay.constructionCost],
-            ["Interest Rate Sensitivity", oneWay.interestRate],
-            ["Program Delay Sensitivity", oneWay.programDelay],
-          ] as const
-        ).map(([title, points]) => (
+        {oneWayTables.map(([title, points]) => (
           <Card key={title}>
             <CardHeader className="py-3">
               <CardTitle className="text-sm">{title}</CardTitle>
             </CardHeader>
-            <CardContent className="p-0">
+            <CardContent className="overflow-x-auto p-0">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -344,6 +443,8 @@ export function ResultsTab({
                     <TableHead className="text-right">MDC %</TableHead>
                     <TableHead className="text-right">Profit</TableHead>
                     <TableHead className="text-right">RLV</TableHead>
+                    <TableHead className="text-right">Lev. IRR</TableHead>
+                    <TableHead className="text-right">DCF NPV</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody className="tabular-nums text-xs">
@@ -353,6 +454,8 @@ export function ResultsTab({
                       <TableCell className="text-right">{formatPct(pt.mdcPct)}</TableCell>
                       <TableCell className="text-right">{formatAud(pt.profit)}</TableCell>
                       <TableCell className="text-right">{formatAud(pt.rlv)}</TableCell>
+                      <TableCell className="text-right">{formatPct(pt.leveredIrrPaPct, 1)}</TableCell>
+                      <TableCell className="text-right">{formatAud(pt.npv)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -409,51 +512,72 @@ export function ResultsTab({
         <CardHeader>
           <CardTitle className="text-base">Monthly Cash Flow Schedule (DCF)</CardTitle>
           <CardDescription>
-            Month 0 to Month {dcfResult.totalMonths}. Total interest: {formatAud(dcfResult.totalInterest)} · Line fees: {formatAud(dcfResult.totalLineFees)}
+            Month 0 to Month {dcfResult.totalMonths}. Total interest: {formatAud(dcfResult.totalInterest)} · Undrawn Commitment / Line Fees: {formatAud(dcfResult.totalLineFees)}
             {dcfResult.equityShortfall > 0 ? ` · Equity shortfall: ${formatAud(dcfResult.equityShortfall)}` : ""}.
           </CardDescription>
         </CardHeader>
-        <CardContent className="max-h-[460px] overflow-auto p-0">
+        <CardContent className="overflow-x-auto p-0">
           <Table>
-            <TableHeader className="sticky top-0 bg-card">
+            <TableHeader>
               <TableRow>
-                <TableHead>Mth</TableHead>
+                <TableHead>Month</TableHead>
                 <TableHead className="text-right">Land</TableHead>
-                <TableHead className="text-right">Build</TableHead>
-                <TableHead className="text-right">Soft &amp; Stat</TableHead>
-                <TableHead className="text-right">Hold &amp; Sell</TableHead>
-                <TableHead className="text-right">Net Rev</TableHead>
+                <TableHead className="text-right">Construction</TableHead>
+                <TableHead className="text-right">Consultants &amp; Statutory</TableHead>
+                <TableHead className="text-right">Holding &amp; Selling</TableHead>
+                <TableHead className="text-right">GST (Costs/ITC)</TableHead>
+                <TableHead className="text-right">GST (Sales)</TableHead>
+                <TableHead className="text-right">Net Revenue</TableHead>
                 <TableHead className="text-right">Project CF</TableHead>
                 <TableHead className="text-right">Equity CF</TableHead>
-                <TableHead className="text-right">Interest/Fees</TableHead>
+                <TableHead className="text-right">Interest &amp; Fees</TableHead>
                 <TableHead className="text-right">Debt Bal</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody className="tabular-nums text-xs">
-              {dcfResult.months.map((m) => (
-                <TableRow key={m.month}>
-                  <TableCell className="font-medium">M{m.month}</TableCell>
-                  <TableCell className="text-right">{m.land ? formatAud(-m.land) : "—"}</TableCell>
-                  <TableCell className="text-right">{m.construction ? formatAud(-m.construction) : "—"}</TableCell>
-                  <TableCell className="text-right">
-                    {m.consultants + m.statutory ? formatAud(-(m.consultants + m.statutory)) : "—"}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {m.holding + m.selling ? formatAud(-(m.holding + m.selling)) : "—"}
-                  </TableCell>
-                  <TableCell className="text-right">{m.netRevenue ? formatAud(m.netRevenue) : "—"}</TableCell>
-                  <TableCell className={`text-right ${m.projectCashFlow < 0 ? "text-muted-foreground" : "font-medium text-emerald-700 dark:text-emerald-400"}`}>
-                    {formatAud(m.projectCashFlow)}
-                  </TableCell>
-                  <TableCell className="text-right">{formatAud(m.equityCashFlow)}</TableCell>
-                  <TableCell className="text-right">
-                    {m.interestAccrued + m.lineFeeAccrued + m.financeFees
-                      ? formatAud(m.interestAccrued + m.lineFeeAccrued + m.financeFees)
-                      : "—"}
-                  </TableCell>
-                  <TableCell className="text-right">{formatAud(m.debtBalance)}</TableCell>
-                </TableRow>
-              ))}
+              {dcfResult.months.map((m) => {
+                const gstCostNet = m.gstCreditsReceived - m.gstPaidOnCosts;
+                return (
+                  <TableRow key={m.month}>
+                    <TableCell className="font-medium">M{m.month}</TableCell>
+                    <TableCell className="text-right">{m.land ? formatAud(-m.land) : "—"}</TableCell>
+                    <TableCell className="text-right">{m.construction ? formatAud(-m.construction) : "—"}</TableCell>
+                    <TableCell className="text-right">
+                      {m.consultants + m.statutory ? formatAud(-(m.consultants + m.statutory)) : "—"}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {m.holding + m.selling ? formatAud(-(m.holding + m.selling)) : "—"}
+                    </TableCell>
+                    <TableCell className="text-right">{gstCostNet ? formatAud(gstCostNet) : "—"}</TableCell>
+                    <TableCell className="text-right">{m.gstOnRevenue ? formatAud(-m.gstOnRevenue) : "—"}</TableCell>
+                    <TableCell className="text-right">{m.netRevenue ? formatAud(m.netRevenue) : "—"}</TableCell>
+                    <TableCell className={`text-right ${m.projectCashFlow < 0 ? "text-muted-foreground" : "font-medium text-emerald-700 dark:text-emerald-400"}`}>
+                      {formatAud(m.projectCashFlow)}
+                    </TableCell>
+                    <TableCell className="text-right">{formatAud(m.equityCashFlow)}</TableCell>
+                    <TableCell className="text-right">
+                      {m.interestAccrued + m.lineFeeAccrued + m.financeFees
+                        ? formatAud(m.interestAccrued + m.lineFeeAccrued + m.financeFees)
+                        : "—"}
+                    </TableCell>
+                    <TableCell className="text-right">{formatAud(m.debtBalance)}</TableCell>
+                  </TableRow>
+                );
+              })}
+              <TableRow className="border-t-2 border-border bg-muted/50 font-semibold">
+                <TableCell>Totals</TableCell>
+                <TableCell className="text-right">{formatAud(-cfTotals.land)}</TableCell>
+                <TableCell className="text-right">{formatAud(-cfTotals.construction)}</TableCell>
+                <TableCell className="text-right">{formatAud(-cfTotals.consultantsAndStat)}</TableCell>
+                <TableCell className="text-right">{formatAud(-cfTotals.holdingAndSelling)}</TableCell>
+                <TableCell className="text-right">{formatAud(cfTotals.gstCostNet)}</TableCell>
+                <TableCell className="text-right">{formatAud(-cfTotals.gstSales)}</TableCell>
+                <TableCell className="text-right">{formatAud(cfTotals.netRevenue)}</TableCell>
+                <TableCell className="text-right">{formatAud(cfTotals.projectCashFlow)}</TableCell>
+                <TableCell className="text-right">{formatAud(cfTotals.equityCashFlow)}</TableCell>
+                <TableCell className="text-right">{formatAud(cfTotals.interestAndFees)}</TableCell>
+                <TableCell className="text-right">Peak: {formatAud(dcfResult.peakDebt)}</TableCell>
+              </TableRow>
             </TableBody>
           </Table>
         </CardContent>

@@ -18,6 +18,21 @@ interface FundingTabProps {
   onChange: (next: FeasibilityScenario) => void;
 }
 
+const CALENDAR_MONTHS = [
+  { value: "1", label: "1 — January" },
+  { value: "2", label: "2 — February" },
+  { value: "3", label: "3 — March" },
+  { value: "4", label: "4 — April" },
+  { value: "5", label: "5 — May" },
+  { value: "6", label: "6 — June" },
+  { value: "7", label: "7 — July (FY Start)" },
+  { value: "8", label: "8 — August" },
+  { value: "9", label: "9 — September" },
+  { value: "10", label: "10 — October" },
+  { value: "11", label: "11 — November" },
+  { value: "12", label: "12 — December" },
+];
+
 export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
   const f = scenario.funding ?? {};
   const h = scenario.hurdles ?? {};
@@ -25,14 +40,80 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
 
   return (
     <div className="space-y-6">
+      {/* Unified Development Program & Timeline */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Development Program &amp; Drawdown Curve</CardTitle>
+          <CardTitle className="text-base">Unified Development Program &amp; Timeline</CardTitle>
           <CardDescription>
-            Controls monthly DCF cash-flow timing, construction spend shape and optional cost escalation.
+            Controls project calendar dates (30 June QLD land tax assessments), construction timing, drawdown curve, escalation and GST BAS lag.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <Label>Project Start Calendar Month</Label>
+            <Select
+              value={String(p.startCalendarMonth ?? 7)}
+              onValueChange={(v) =>
+                onChange({
+                  ...scenario,
+                  program: { ...p, startCalendarMonth: parseNumber(v, 7) },
+                })
+              }
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CALENDAR_MONTHS.map((cm) => (
+                  <SelectItem key={cm.value} value={cm.value}>
+                    {cm.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>Land Settlement (month)</Label>
+            <Input
+              type="number"
+              min={0}
+              value={scenario.land.settlementMonth ?? 0}
+              onChange={(e) =>
+                onChange({
+                  ...scenario,
+                  land: { ...scenario.land, settlementMonth: parseNumber(e.target.value) },
+                })
+              }
+            />
+          </div>
+          <div>
+            <Label>Construction Start (month)</Label>
+            <Input
+              type="number"
+              min={0}
+              value={scenario.construction.startMonth ?? 3}
+              onChange={(e) =>
+                onChange({
+                  ...scenario,
+                  construction: { ...scenario.construction, startMonth: parseNumber(e.target.value) },
+                })
+              }
+            />
+          </div>
+          <div>
+            <Label>Build Duration (months)</Label>
+            <Input
+              type="number"
+              min={0}
+              value={scenario.construction.durationMonths ?? 12}
+              onChange={(e) =>
+                onChange({
+                  ...scenario,
+                  construction: { ...scenario.construction, durationMonths: parseNumber(e.target.value) },
+                })
+              }
+            />
+          </div>
           <div>
             <Label>Total Program Months</Label>
             <Input
@@ -103,11 +184,12 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
         </CardContent>
       </Card>
 
+      {/* Capital Stack & Senior Debt Facility */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Capital Stack &amp; Senior Debt Facility</CardTitle>
           <CardDescription>
-            Equity-first waterfall, then Senior Debt up to the lesser of LVR (% of Net GRV) and LTC (% of TDC ex-finance).
+            Equity-first waterfall, then Senior Debt up to the lesser of Max LVR (% of Net GRV ex-GST) and Max LTC (% of TDC ex-finance).
             {dcfResult.facilityLimit != null
               ? ` Current facility limit: ${formatAud(dcfResult.facilityLimit)} · Required equity: ${formatAud(dcfResult.committedEquity)}.`
               : ""}
@@ -115,7 +197,7 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
-            <Label>Max LVR (% of Net GRV)</Label>
+            <Label>Max LVR (% of Net GRV ex-GST)</Label>
             <Input
               type="number"
               step="1"
@@ -163,7 +245,7 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
             />
           </div>
           <div>
-            <Label>Line Fee (% p.a. undrawn)</Label>
+            <Label>Undrawn Commitment / Line Fee (% p.a.)</Label>
             <Input
               type="number"
               step="0.1"
@@ -214,9 +296,10 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
             />
           </div>
           <div>
-            <Label>Pre-sale Debt Cover Target (%)</Label>
+            <Label>Pre-sale Debt Cover Target (% ex-GST)</Label>
             <Input
               type="number"
+              step="5"
               min={0}
               placeholder="e.g. 100"
               value={f.presaleDebtCoverTargetPct ?? ""}
@@ -229,7 +312,7 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
               }}
             />
           </div>
-          <div className="sm:col-span-2 flex items-center gap-2 pt-1">
+          <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2">
             <Checkbox
               id="capitalise-interest"
               checked={f.capitaliseInterest ?? true}
@@ -238,17 +321,18 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
               }
             />
             <Label htmlFor="capitalise-interest" className="font-normal">
-              Capitalise monthly interest &amp; line fees into senior debt facility
+              Capitalise monthly interest &amp; undrawn commitment fees into the senior debt facility (capped at facility limit; any excess funded by equity)
             </Label>
           </div>
         </CardContent>
       </Card>
 
+      {/* Target Hurdles */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Return Hurdle Rates</CardTitle>
+          <CardTitle className="text-base">Target Return Hurdles</CardTitle>
           <CardDescription>
-            Used for Go/No-Go colour coding, Residual Land Value solving, and DCF NPV discounting.
+            Drives Residual Land Value (RLV) target margin, IRR hurdle pass/fail badges, sensitivity colour-coding and DCF NPV discount rate.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-3">
@@ -256,32 +340,38 @@ export function FundingTab({ scenario, dcfResult, onChange }: FundingTabProps) {
             <Label>Target Margin on Cost — MDC (%)</Label>
             <Input
               type="number"
-              step="0.5"
+              step="1"
+              min={0}
               value={h.targetMdcPct ?? 20}
               onChange={(e) =>
-                onChange({ ...scenario, hurdles: { ...h, targetMdcPct: parseNumber(e.target.value) } })
+                onChange({ ...scenario, hurdles: { ...h, targetMdcPct: parseNumber(e.target.value, 20) } })
               }
             />
           </div>
           <div>
-            <Label>Target Project IRR (% p.a.)</Label>
+            <Label>Target Equity IRR (% p.a.)</Label>
             <Input
               type="number"
-              step="0.5"
+              step="1"
+              min={0}
               value={h.targetIrrPaPct ?? 18}
               onChange={(e) =>
-                onChange({ ...scenario, hurdles: { ...h, targetIrrPaPct: parseNumber(e.target.value) } })
+                onChange({ ...scenario, hurdles: { ...h, targetIrrPaPct: parseNumber(e.target.value, 18) } })
               }
             />
           </div>
           <div>
-            <Label>Unlevered Discount Rate (% p.a.)</Label>
+            <Label>DCF Discount Rate (% p.a.)</Label>
             <Input
               type="number"
               step="0.5"
+              min={0}
               value={h.discountRatePaPct ?? 15}
               onChange={(e) =>
-                onChange({ ...scenario, hurdles: { ...h, discountRatePaPct: parseNumber(e.target.value) } })
+                onChange({
+                  ...scenario,
+                  hurdles: { ...h, discountRatePaPct: parseNumber(e.target.value, 15) },
+                })
               }
             />
           </div>

@@ -23,6 +23,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   createDefaultScenario,
+  normalizeFeasibilityStudy,
   runDcfFeasibility,
   runStaticFeasibility,
   solveResidualLandValue,
@@ -36,6 +37,7 @@ import {
   type ExistingInspectionOption,
   type StorageMode,
 } from "@/lib/feasibility/storage";
+import { AcquisitionTab } from "./AcquisitionTab";
 import { CostsTab } from "./CostsTab";
 import { FundingTab } from "./FundingTab";
 import { KpiStrip } from "./KpiStrip";
@@ -61,14 +63,15 @@ export function FeasibilityWorkbench({
   initialStorageMode,
   initialNotice,
 }: FeasibilityWorkbenchProps) {
-  const [study, setStudy] = useState<FeasibilityStudy>(() =>
-    initialStudy.scenarios.length > 0
-      ? initialStudy
+  const [study, setStudy] = useState<FeasibilityStudy>(() => {
+    const normalized = normalizeFeasibilityStudy(initialStudy);
+    return normalized.scenarios.length > 0
+      ? normalized
       : {
-          ...initialStudy,
+          ...normalized,
           scenarios: [createDefaultScenario({ id: makeScenarioId(), name: "Base Case" })],
-        },
-  );
+        };
+  });
   const [activeScenarioId, setActiveScenarioId] = useState<string>(
     () => study.scenarios[0]?.id ?? "",
   );
@@ -312,25 +315,41 @@ export function FeasibilityWorkbench({
       </header>
 
       {/* Sticky Live KPI Strip */}
-      <KpiStrip staticResult={staticResult} dcfResult={dcfResult} rlvResult={rlvResult} />
+      <KpiStrip
+        staticResult={staticResult}
+        dcfResult={dcfResult}
+        rlvResult={rlvResult}
+        targetIrrPaPct={activeScenario.hurdles?.targetIrrPaPct ?? 18}
+      />
 
-      {/* 5 Workbench Tabs */}
+      {/* 6-Step Workbench Tabs (Estate Master / API Flow) */}
       <main className="mx-auto max-w-7xl px-4 py-6">
         <Tabs defaultValue="site" className="space-y-6">
-          <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5">
-            <TabsTrigger value="site">1. Site &amp; Link</TabsTrigger>
-            <TabsTrigger value="revenue">2. Revenue &amp; Mix</TabsTrigger>
-            <TabsTrigger value="costs">3. Costs &amp; QLD Statutory</TabsTrigger>
-            <TabsTrigger value="funding">4. Program &amp; Funding</TabsTrigger>
-            <TabsTrigger value="results">5. Results &amp; Sensitivity</TabsTrigger>
+          <TabsList className="grid w-full grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+            <TabsTrigger value="site">1. Site &amp; Setup</TabsTrigger>
+            <TabsTrigger value="land">2. Acquisition</TabsTrigger>
+            <TabsTrigger value="revenue">3. Product &amp; Revenue</TabsTrigger>
+            <TabsTrigger value="costs">4. Costs &amp; Statutory</TabsTrigger>
+            <TabsTrigger value="funding">5. Program &amp; Funding</TabsTrigger>
+            <TabsTrigger value="results">6. Results &amp; DCF</TabsTrigger>
           </TabsList>
 
           <TabsContent value="site">
             <SiteAndLinkTab
               study={study}
+              scenario={activeScenario}
               inspections={inspections}
               inspectionsLoading={inspectionsLoading}
               onChangeStudy={setStudy}
+              onChangeScenario={updateActiveScenario}
+            />
+          </TabsContent>
+
+          <TabsContent value="land">
+            <AcquisitionTab
+              scenario={activeScenario}
+              staticResult={staticResult}
+              onChange={updateActiveScenario}
             />
           </TabsContent>
 

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -12,14 +11,14 @@ import {
 } from "@/components/ui/select";
 import {
   qldLandTax,
-  qldTransferDuty,
   qleaveLevy,
+  resolvedScenarioGfa,
   type ConsultantItems,
   type FeasibilityScenario,
   type LandTaxEntity,
   type StaticResult,
 } from "@/lib/feasibility";
-import { formatAud, parseNumber, parseOptionalNumber } from "./formatters";
+import { formatAud, formatNumber, parseNumber, parseOptionalNumber } from "./formatters";
 
 interface CostsTabProps {
   scenario: FeasibilityScenario;
@@ -28,21 +27,25 @@ interface CostsTabProps {
   onChange: (next: FeasibilityScenario) => void;
 }
 
+const CONSULTANT_KEYS: { key: keyof ConsultantItems; label: string }[] = [
+  { key: "architect", label: "Architect" },
+  { key: "planner", label: "Town Planner" },
+  { key: "engineers", label: "Engineers" },
+  { key: "qs", label: "Quantity Surveyor" },
+  { key: "pm", label: "Project Manager" },
+  { key: "legal", label: "Legal" },
+  { key: "valuation", label: "Valuation" },
+  { key: "other", label: "Other Consultants" },
+];
+
 export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: CostsTabProps) {
-  const hasItemised =
+  const buildMode = scenario.construction.baseCost != null ? "lump" : "rate";
+  const hasItemisedConsultants =
     scenario.consultants?.items != null &&
     Object.values(scenario.consultants.items).some((v) => typeof v === "number" && Number.isFinite(v));
-  const [consultantMode, setConsultantMode] = useState<"pct" | "itemised">(hasItemised ? "itemised" : "pct");
-  const buildMode = scenario.construction.baseCost != null ? "lump" : "rate";
 
-  const residentialLand =
-    scenario.land.residentialLandForAfad ?? scenario.developmentType !== "commercial";
-  const autoDuty = qldTransferDuty(scenario.land.purchasePrice, {
-    isForeignAcquirer: scenario.land.isForeignAcquirer ?? false,
-    residentialLand,
-  });
-
-  const autoQleave = qleaveLevy(staticResult.costs.constructionTotal);
+  const baseAndCivil = staticResult.costs.constructionBase + staticResult.costs.siteworksAndCivil;
+  const autoQleave = qleaveLevy(baseAndCivil);
 
   const entity: LandTaxEntity = scenario.holding?.landTaxEntity ?? "company-trust";
   const landValForTax = scenario.holding?.landValueForTax ?? scenario.land.purchasePrice;
@@ -50,113 +53,19 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
     isForeignOwner: scenario.holding?.isForeignOwner ?? false,
   });
 
-  const updateConsultantItem = (key: keyof ConsultantItems, raw: string) => {
-    const v = parseOptionalNumber(raw);
-    const items: ConsultantItems = { ...(scenario.consultants?.items ?? {}) };
-    if (v == null) delete items[key];
-    else items[key] = v;
-    onChange({
-      ...scenario,
-      consultants: { ...(scenario.consultants ?? {}), items },
-    });
-  };
+  const resolvedGfa = resolvedScenarioGfa(scenario, studyGfaM2 != null ? { studyGfaM2 } : {});
+  const isCommercialInfra =
+    scenario.developmentType === "commercial" || scenario.statutory?.infrastructureRatePerM2Gfa != null;
 
   return (
     <div className="space-y-6">
-      {/* Land & Acquisition */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Land &amp; Acquisition (QLD Transfer Duty)</CardTitle>
-          <CardDescription>
-            Standard QRO transfer duty is auto-calculated from the land purchase price unless overridden.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <Label>Land Purchase Price ($)</Label>
-            <Input
-              type="number"
-              min={0}
-              value={scenario.land.purchasePrice}
-              onChange={(e) =>
-                onChange({
-                  ...scenario,
-                  land: { ...scenario.land, purchasePrice: parseNumber(e.target.value) },
-                })
-              }
-            />
-          </div>
-          <div>
-            <Label>Settlement Month</Label>
-            <Input
-              type="number"
-              min={0}
-              value={scenario.land.settlementMonth ?? 0}
-              onChange={(e) =>
-                onChange({
-                  ...scenario,
-                  land: { ...scenario.land, settlementMonth: parseNumber(e.target.value) },
-                })
-              }
-            />
-          </div>
-          <div>
-            <Label>Legal &amp; Due Diligence ($)</Label>
-            <Input
-              type="number"
-              min={0}
-              value={scenario.land.legalAndDueDiligence ?? 0}
-              onChange={(e) =>
-                onChange({
-                  ...scenario,
-                  land: { ...scenario.land, legalAndDueDiligence: parseNumber(e.target.value) },
-                })
-              }
-            />
-          </div>
-          <div>
-            <Label>
-              QLD Transfer Duty Override ($){" "}
-              <span className="font-normal text-muted-foreground">Auto: {formatAud(autoDuty.totalDuty)}</span>
-            </Label>
-            <Input
-              type="number"
-              min={0}
-              placeholder={`Auto (${formatAud(autoDuty.totalDuty)})`}
-              value={scenario.land.transferDutyOverride ?? ""}
-              onChange={(e) => {
-                const v = parseOptionalNumber(e.target.value);
-                const land = { ...scenario.land };
-                if (v == null) delete land.transferDutyOverride;
-                else land.transferDutyOverride = v;
-                onChange({ ...scenario, land });
-              }}
-            />
-          </div>
-          <div className="sm:col-span-2 flex items-center gap-2 pt-1">
-            <Checkbox
-              id="foreign-acquirer"
-              checked={scenario.land.isForeignAcquirer ?? false}
-              onCheckedChange={(checked) =>
-                onChange({
-                  ...scenario,
-                  land: { ...scenario.land, isForeignAcquirer: checked === true },
-                })
-              }
-            />
-            <Label htmlFor="foreign-acquirer" className="font-normal">
-              Foreign acquirer (adds 8% AFAD on residential land{autoDuty.afad > 0 ? ` — ${formatAud(autoDuty.afad)}` : ""})
-            </Label>
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Construction */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Construction &amp; Contingency (ex-GST)</CardTitle>
           <CardDescription>
-            Enter either a lump-sum base build cost or a rate per m² of GFA. Total construction: {formatAud(staticResult.costs.constructionTotal)}.
+            Enter either a lump-sum base build cost or a rate per m² of GFA, plus siteworks/civil and contingency.
+            Program timing (start month, duration, drawdown curve &amp; escalation) is in Step 5.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -165,17 +74,18 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
             <Select
               value={buildMode}
               onValueChange={(mode) => {
-                const next = { ...scenario.construction };
+                const c = { ...scenario.construction };
                 if (mode === "lump") {
-                  next.baseCost = staticResult.costs.constructionBase;
-                  delete next.ratePerM2;
+                  const gfa = c.gfaM2 ?? scenario.gfaM2 ?? studyGfaM2 ?? 1000;
+                  c.baseCost = c.ratePerM2 ? Math.round(c.ratePerM2 * gfa) : 0;
+                  delete c.ratePerM2;
                 } else {
-                  const gfa = next.gfaM2 ?? studyGfaM2 ?? 1000;
-                  next.gfaM2 = gfa;
-                  next.ratePerM2 = gfa > 0 ? Math.round(staticResult.costs.constructionBase / gfa) : 0;
-                  delete next.baseCost;
+                  const gfa = c.gfaM2 ?? scenario.gfaM2 ?? studyGfaM2 ?? 1000;
+                  c.gfaM2 = gfa;
+                  c.ratePerM2 = c.baseCost && gfa > 0 ? Math.round(c.baseCost / gfa) : 2800;
+                  delete c.baseCost;
                 }
-                onChange({ ...scenario, construction: next });
+                onChange({ ...scenario, construction: c });
               }}
             >
               <SelectTrigger>
@@ -183,7 +93,7 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="lump">Lump Sum ($)</SelectItem>
-                <SelectItem value="rate">Rate per m² of GFA</SelectItem>
+                <SelectItem value="rate">Rate ($/m² GFA)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -195,11 +105,12 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 type="number"
                 min={0}
                 value={scenario.construction.baseCost ?? 0}
-                onChange={(e) => {
-                  const next = { ...scenario.construction, baseCost: parseNumber(e.target.value) };
-                  delete next.ratePerM2;
-                  onChange({ ...scenario, construction: next });
-                }}
+                onChange={(e) =>
+                  onChange({
+                    ...scenario,
+                    construction: { ...scenario.construction, baseCost: parseNumber(e.target.value) },
+                  })
+                }
               />
             </div>
           ) : (
@@ -210,11 +121,12 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                   type="number"
                   min={0}
                   value={scenario.construction.ratePerM2 ?? 0}
-                  onChange={(e) => {
-                    const next = { ...scenario.construction, ratePerM2: parseNumber(e.target.value) };
-                    delete next.baseCost;
-                    onChange({ ...scenario, construction: next });
-                  }}
+                  onChange={(e) =>
+                    onChange({
+                      ...scenario,
+                      construction: { ...scenario.construction, ratePerM2: parseNumber(e.target.value) },
+                    })
+                  }
                 />
               </div>
               <div>
@@ -222,14 +134,14 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 <Input
                   type="number"
                   min={0}
-                  placeholder={studyGfaM2 ? String(studyGfaM2) : "0"}
+                  placeholder={resolvedGfa ? `Default (${formatNumber(resolvedGfa)} m²)` : "m²"}
                   value={scenario.construction.gfaM2 ?? ""}
                   onChange={(e) => {
                     const v = parseOptionalNumber(e.target.value);
-                    const next = { ...scenario.construction };
-                    if (v == null) delete next.gfaM2;
-                    else next.gfaM2 = v;
-                    onChange({ ...scenario, construction: next });
+                    const c = { ...scenario.construction };
+                    if (v == null) delete c.gfaM2;
+                    else c.gfaM2 = v;
+                    onChange({ ...scenario, construction: c });
                   }}
                 />
               </div>
@@ -266,65 +178,42 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
               }
             />
           </div>
-
-          <div>
-            <Label>Construction Start (month)</Label>
-            <Input
-              type="number"
-              min={0}
-              value={scenario.construction.startMonth ?? 0}
-              onChange={(e) =>
-                onChange({
-                  ...scenario,
-                  construction: { ...scenario.construction, startMonth: parseNumber(e.target.value) },
-                })
-              }
-            />
-          </div>
-
-          <div>
-            <Label>Build Duration (months)</Label>
-            <Input
-              type="number"
-              min={1}
-              value={scenario.construction.durationMonths ?? 12}
-              onChange={(e) =>
-                onChange({
-                  ...scenario,
-                  construction: { ...scenario.construction, durationMonths: parseNumber(e.target.value) },
-                })
-              }
-            />
-          </div>
         </CardContent>
       </Card>
 
       {/* Consultants */}
       <Card>
-        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="text-base">Professional Consultants (ex-GST)</CardTitle>
             <CardDescription>
-              Total consultants: {formatAud(staticResult.costs.consultants)}.
+              Either a single percentage of base build + civil (escalates with build cost in DCF) or itemised fixed quotes.
+              Current total: {formatAud(staticResult.costs.consultants)}.
             </CardDescription>
           </div>
-          <div className="w-48">
+          <div className="w-full sm:w-52">
             <Select
-              value={consultantMode}
+              value={hasItemisedConsultants ? "itemised" : "pct"}
               onValueChange={(mode) => {
-                const m = mode as "pct" | "itemised";
-                setConsultantMode(m);
-                if (m === "pct") {
-                  const next = { ...(scenario.consultants ?? {}) };
-                  delete next.items;
-                  next.feePctOfConstruction = next.feePctOfConstruction ?? 10;
-                  onChange({ ...scenario, consultants: next });
+                if (mode === "pct") {
+                  onChange({
+                    ...scenario,
+                    consultants: {
+                      feePctOfConstruction: scenario.consultants?.feePctOfConstruction ?? 10,
+                    },
+                  });
                 } else {
                   onChange({
                     ...scenario,
                     consultants: {
                       ...(scenario.consultants ?? {}),
-                      items: scenario.consultants?.items ?? { architect: 0, engineers: 0, planner: 0, qs: 0 },
+                      items: scenario.consultants?.items ?? {
+                        architect: 0,
+                        planner: 0,
+                        engineers: 0,
+                        qs: 0,
+                        pm: 0,
+                      },
                     },
                   });
                 }
@@ -335,13 +224,13 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="pct">% of Construction</SelectItem>
-                <SelectItem value="itemised">Itemised Fees ($)</SelectItem>
+                <SelectItem value="itemised">Itemised ($)</SelectItem>
               </SelectContent>
             </Select>
           </div>
         </CardHeader>
         <CardContent>
-          {consultantMode === "pct" ? (
+          {!hasItemisedConsultants ? (
             <div className="max-w-xs">
               <Label>Consultant Fees (% of base build + civil)</Label>
               <Input
@@ -349,37 +238,35 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 step="0.5"
                 min={0}
                 value={scenario.consultants?.feePctOfConstruction ?? 10}
-                onChange={(e) => {
-                  const next = {
-                    ...(scenario.consultants ?? {}),
-                    feePctOfConstruction: parseNumber(e.target.value),
-                  };
-                  delete next.items;
-                  onChange({ ...scenario, consultants: next });
-                }}
+                onChange={(e) =>
+                  onChange({
+                    ...scenario,
+                    consultants: { feePctOfConstruction: parseNumber(e.target.value) },
+                  })
+                }
               />
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {(
-                [
-                  ["architect", "Architect ($)"],
-                  ["planner", "Town Planner ($)"],
-                  ["engineers", "Engineers ($)"],
-                  ["qs", "Quantity Surveyor ($)"],
-                  ["pm", "Project Manager ($)"],
-                  ["legal", "Legal ($)"],
-                  ["valuation", "Valuation ($)"],
-                  ["other", "Other ($)"],
-                ] as const
-              ).map(([key, label]) => (
+              {CONSULTANT_KEYS.map(({ key, label }) => (
                 <div key={key}>
                   <Label>{label}</Label>
                   <Input
                     type="number"
                     min={0}
-                    value={scenario.consultants?.items?.[key] ?? ""}
-                    onChange={(e) => updateConsultantItem(key, e.target.value)}
+                    value={scenario.consultants?.items?.[key] ?? 0}
+                    onChange={(e) =>
+                      onChange({
+                        ...scenario,
+                        consultants: {
+                          ...(scenario.consultants ?? {}),
+                          items: {
+                            ...(scenario.consultants?.items ?? {}),
+                            [key]: parseNumber(e.target.value),
+                          },
+                        },
+                      })
+                    }
                   />
                 </div>
               ))}
@@ -391,9 +278,10 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
       {/* Statutory & QLeave */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Statutory Charges &amp; QLD QLeave</CardTitle>
+          <CardTitle className="text-base">Statutory Charges &amp; QLD QLeave (Div 81 GST-Free)</CardTitle>
           <CardDescription>
-            QLeave (0.75% of ex-GST construction over $150k) is auto-calculated unless overridden.
+            QLeave (0.575% of ex-GST base build + civil ≥ $150,000, excl. contingency — qleave.qld.gov.au) is auto-calculated unless overridden.
+            Commercial infrastructure charges are priced per m² GFA; residential per dwelling/lot.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -416,7 +304,7 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
             <Input
               type="number"
               min={0}
-              placeholder="Or use $/dwelling →"
+              placeholder={`Auto (${formatAud(staticResult.costs.infrastructureCharges)})`}
               value={scenario.statutory?.infrastructureCharges ?? ""}
               onChange={(e) => {
                 const v = parseOptionalNumber(e.target.value);
@@ -427,21 +315,45 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
               }}
             />
           </div>
-          <div>
-            <Label>Infra Rate ($/dwelling or lot)</Label>
-            <Input
-              type="number"
-              min={0}
-              value={scenario.statutory?.infrastructureRatePerDwelling ?? ""}
-              onChange={(e) => {
-                const v = parseOptionalNumber(e.target.value);
-                const next = { ...(scenario.statutory ?? {}) };
-                if (v == null) delete next.infrastructureRatePerDwelling;
-                else next.infrastructureRatePerDwelling = v;
-                onChange({ ...scenario, statutory: next });
-              }}
-            />
-          </div>
+          {isCommercialInfra ? (
+            <div>
+              <Label>
+                Commercial Infra Rate ($/m² GFA){" "}
+                <span className="font-normal text-muted-foreground">
+                  {resolvedGfa > 0 ? `× ${formatNumber(resolvedGfa)} m²` : ""}
+                </span>
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                placeholder="e.g. 90"
+                value={scenario.statutory?.infrastructureRatePerM2Gfa ?? ""}
+                onChange={(e) => {
+                  const v = parseOptionalNumber(e.target.value);
+                  const next = { ...(scenario.statutory ?? {}) };
+                  if (v == null) delete next.infrastructureRatePerM2Gfa;
+                  else next.infrastructureRatePerM2Gfa = v;
+                  onChange({ ...scenario, statutory: next });
+                }}
+              />
+            </div>
+          ) : (
+            <div>
+              <Label>Residential Infra Rate ($/dwelling or lot)</Label>
+              <Input
+                type="number"
+                min={0}
+                value={scenario.statutory?.infrastructureRatePerDwelling ?? ""}
+                onChange={(e) => {
+                  const v = parseOptionalNumber(e.target.value);
+                  const next = { ...(scenario.statutory ?? {}) };
+                  if (v == null) delete next.infrastructureRatePerDwelling;
+                  else next.infrastructureRatePerDwelling = v;
+                  onChange({ ...scenario, statutory: next });
+                }}
+              />
+            </div>
+          )}
           <div>
             <Label>
               QLeave Override ($){" "}
@@ -461,6 +373,24 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
               }}
             />
           </div>
+          {scenario.developmentType === "mixed-use" ? (
+            <div>
+              <Label>Commercial Infra Rate ($/m² GFA, optional)</Label>
+              <Input
+                type="number"
+                min={0}
+                placeholder="Overrides $/dwelling if set"
+                value={scenario.statutory?.infrastructureRatePerM2Gfa ?? ""}
+                onChange={(e) => {
+                  const v = parseOptionalNumber(e.target.value);
+                  const next = { ...(scenario.statutory ?? {}) };
+                  if (v == null) delete next.infrastructureRatePerM2Gfa;
+                  else next.infrastructureRatePerM2Gfa = v;
+                  onChange({ ...scenario, statutory: next });
+                }}
+              />
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -470,10 +400,12 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
           <CardHeader>
             <CardTitle className="text-base">Holding Costs &amp; QLD Land Tax</CardTitle>
             <CardDescription>
-              Assessed at 30 June ({staticResult.costs.landTaxEvents} event{staticResult.costs.landTaxEvents === 1 ? "" : "s"} in program · Auto annual: {formatAud(autoLandTax.totalTax)}).
+              Land tax assessed on land held at midnight 30 June ({staticResult.costs.landTaxEvents} event
+              {staticResult.costs.landTaxEvents === 1 ? "" : "s"} in program · Auto annual: {formatAud(autoLandTax.totalTax)}).
+              Council rates, water rates and land tax are Div 81 GST-free.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-2">
+          <CardContent className="grid gap-4 sm:grid-cols-2">
             <div>
               <Label>Council Rates ($/yr)</Label>
               <Input
@@ -549,12 +481,28 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="company-trust">Company / Trust ($350k threshold)</SelectItem>
-                  <SelectItem value="individual">Individual ($600k threshold)</SelectItem>
+                  <SelectItem value="individual">Individual ($600k resident / $350k absentee)</SelectItem>
                   <SelectItem value="exempt">Exempt</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div>
+              <Label>Valuer-General Site Value ($)</Label>
+              <Input
+                type="number"
+                min={0}
+                placeholder={`Default: Land price (${formatAud(scenario.land.purchasePrice)})`}
+                value={scenario.holding?.landValueForTax ?? ""}
+                onChange={(e) => {
+                  const v = parseOptionalNumber(e.target.value);
+                  const next = { ...(scenario.holding ?? {}) };
+                  if (v == null) delete next.landValueForTax;
+                  else next.landValueForTax = v;
+                  onChange({ ...scenario, holding: next });
+                }}
+              />
+            </div>
+            <div className="sm:col-span-2">
               <Label>Annual Land Tax Override ($)</Label>
               <Input
                 type="number"
@@ -570,7 +518,7 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 }}
               />
             </div>
-            <div className="sm:col-span-2 flex items-center gap-2 pt-1">
+            <div className="sm:col-span-2 flex items-center gap-2">
               <Checkbox
                 id="foreign-owner"
                 checked={scenario.holding?.isForeignOwner ?? false}
@@ -582,7 +530,7 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
                 }
               />
               <Label htmlFor="foreign-owner" className="font-normal">
-                Foreign / absentee owner (3% QLD land tax surcharge above $350k)
+                Foreign / absentee owner (QRO absentee scale for individuals + 3% surcharge above $350k)
               </Label>
             </div>
           </CardContent>
@@ -593,14 +541,15 @@ export function CostsTab({ scenario, studyGfaM2, staticResult, onChange }: Costs
             <CardTitle className="text-base">Selling &amp; Marketing Costs (ex-GST)</CardTitle>
             <CardDescription>
               Total selling costs: {formatAud(staticResult.costs.sellingTotal)}.
+              Applied to sold stock only (retained Build-to-Hold assets incur no selling commission or selling legal fees).
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3">
+          <CardContent className="grid gap-4">
             <div>
-              <Label>Agent Commission (% of GRV)</Label>
+              <Label>Agent Commission (% of sellable GRV)</Label>
               <Input
                 type="number"
-                step="0.1"
+                step="0.25"
                 min={0}
                 value={scenario.selling?.agentCommissionPct ?? 2.5}
                 onChange={(e) =>

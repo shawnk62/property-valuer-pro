@@ -5,38 +5,42 @@ interface KpiStripProps {
   staticResult: StaticResult;
   dcfResult: DcfResult;
   rlvResult: ResidualLandValueResult;
+  targetIrrPaPct?: number;
 }
 
-export function KpiStrip({ staticResult, dcfResult, rlvResult }: KpiStripProps) {
-  const mdc = staticResult.marginOnCostPct;
-  const targetMdc = staticResult.targetMdcPct;
+export function KpiStrip({ staticResult, dcfResult, rlvResult, targetIrrPaPct = 18 }: KpiStripProps) {
   const mdcTone =
-    mdc == null
+    staticResult.marginOnCostPct == null
       ? "text-muted-foreground"
-      : mdc >= targetMdc
+      : staticResult.meetsTargetMdc
         ? "text-emerald-700 dark:text-emerald-400"
-        : mdc >= targetMdc * 0.75
+        : staticResult.marginOnCostPct >= staticResult.targetMdcPct * 0.75
+          ? "text-amber-700 dark:text-amber-400"
+          : "text-destructive";
+
+  const irrTone =
+    dcfResult.leveredIrrPaPct == null
+      ? "text-muted-foreground"
+      : dcfResult.leveredIrrPaPct >= targetIrrPaPct
+        ? "text-emerald-700 dark:text-emerald-400"
+        : dcfResult.leveredIrrPaPct >= targetIrrPaPct * 0.75
           ? "text-amber-700 dark:text-amber-400"
           : "text-destructive";
 
   const profitTone =
     staticResult.netProfit >= 0
-      ? "text-foreground"
+      ? "text-emerald-700 dark:text-emerald-400"
       : "text-destructive";
 
   const items = [
-    { label: "GRV (incl. GST)", value: formatAud(staticResult.grv) },
-    { label: "Net Realisation", value: formatAud(staticResult.netRealisation) },
+    { label: "GRV", value: formatAud(staticResult.grv) },
+    { label: "Net GRV (ex-GST)", value: formatAud(staticResult.revenue.netGrv) },
     { label: "TDC (Static)", value: formatAud(staticResult.tdc) },
     { label: "Net Profit", value: formatAud(staticResult.netProfit), tone: profitTone },
-    {
-      label: `MDC (target ${targetMdc}%)`,
-      value: formatPct(mdc),
-      tone: mdcTone,
-    },
-    { label: "Unlevered IRR", value: formatPct(dcfResult.unleveredIrrPaPct) },
-    { label: "Levered IRR", value: formatPct(dcfResult.leveredIrrPaPct) },
-    { label: "Static RLV", value: formatAud(rlvResult.residualLandValue) },
+    { label: `MDC (Target ${staticResult.targetMdcPct}%)`, value: formatPct(staticResult.marginOnCostPct), tone: mdcTone },
+    { label: "Residual Land", value: formatAud(rlvResult.residualLandValue) },
+    { label: `Lev. IRR (Tgt ${targetIrrPaPct}%)`, value: formatPct(dcfResult.leveredIrrPaPct), tone: irrTone },
+    { label: "DCF NPV", value: formatAud(dcfResult.npv) },
     { label: "Peak Debt (DCF)", value: formatAud(dcfResult.peakDebt) },
   ];
 

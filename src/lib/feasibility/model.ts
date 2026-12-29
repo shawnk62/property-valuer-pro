@@ -10,11 +10,12 @@ import type {
   DrawdownCurve,
   FeasibilityScenario,
   GstBasis,
+  HoldDisposition,
   RevenueItem,
 } from "./types";
 
 export interface ResolvedContext {
-  /** Study-level GFA, used when construction is priced per m² and the scenario has no GFA. */
+  /** Study-level GFA, used when construction or commercial infrastructure is priced per m² and the scenario has no GFA. */
   studyGfaM2?: number;
   /** Study-level site area, used for residual land rates. */
   siteAreaM2?: number;
@@ -24,26 +25,58 @@ export interface RevenueLine {
   name: string;
   kind: RevenueItem["kind"];
   category: string;
+  /** Disposition for build-to-hold items ("retain" vs "sell"). Undefined for build-to-sell. */
+  disposition?: HoldDisposition;
+  /** True for build-to-sell items and build-to-hold items with disposition === "sell". */
+  isSold: boolean;
+  /** True when ATO GST-at-settlement withholding applies (new residential premises / potential residential land). */
+  isResidentialWithholding: boolean;
   /** Number of sale transactions / units represented. */
   units: number;
   grossValue: number;
   gstBasis: GstBasis;
   allocatedLandCost: number;
   gst: number;
+  /** GST-inclusive presale value (kept for reference). */
   presaleValue: number;
+  /** Ex-GST presale value (used for presale debt cover against ex-GST peak debt). */
+  presaleNetValue: number;
   realisationMonth: number;
   marketingStartMonth: number;
 }
 
 export interface RevenueSummary {
   lines: RevenueLine[];
-  /** Gross realisation value, GST-inclusive where GST applies. */
+  /** Gross realisation value (build-to-sell GST-inclusive; retained build-to-hold ex-GST). */
   grv: number;
+  /** Gross realisation value of sold items only (excludes retained build-to-hold assets). */
+  sellableGrv: number;
   gst: number;
+  /** Net GRV (ex-GST): GRV minus GST. */
   netGrv: number;
+  /** GST-inclusive presale value. */
   presaleValue: number;
+  /** Ex-GST presale value (consistent with ex-GST peak debt). */
+  presaleNetValue: number;
+  /** Number of actual sale transactions (excludes retained build-to-hold assets). */
   saleTransactions: number;
   units: number;
+}
+
+const RESIDENTIAL_CATEGORIES = new Set([
+  "lot",
+  "townhouse",
+  "apartment",
+  "duplex",
+  "house",
+  "unit",
+  "residential",
+]);
+
+function isResidentialSaleLine(scenario: FeasibilityScenario, item: BuildToSellItem): boolean {
+  if (scenario.developmentType === "residential") return true;
+  if (item.gstBasis === "margin-scheme") return true;
+  return RESIDENTIAL_CATEGORIES.has((item.category || "").trim().toLowerCase());
 }
 
 export function sellItemGross(item: BuildToSellItem): number {
@@ -63,15 +96,16 @@ export interface HoldValuation {
   outgoings: number;
   netOperatingIncome: number;
   capitalisedValue: number;
+  lettingUpAllowance: number;
   incentiveAllowance: number;
   lettingFee: number;
   value: number;
 }
 
 /**
- * Build-to-hold value:
- *   NOI = gross rent × (1 − vacancy) − outgoings
- *   value = NOI / cap rate − incentive (months of gross rent) − letting fee (% of annual gross rent)
+ * Build-to-hold value (ex-GST):
+ *   NOI = gross rent × (1 − structural vacancy) − outgoings
+ *   value = NOI / cap rate − letting-up vacancy (months) − incentive (months) − letting fee (% of annual gross rent)
  */
 export function holdItemValuation(item: BuildToHoldItem): HoldValuation {
   const nla = nonNegative(item.nlaM2);
@@ -81,15 +115,17 @@ export function holdItemValuation(item: BuildToHoldItem): HoldValuation {
   const netOperatingIncome = annualGrossRent - vacancyAllowance - outgoings;
   const cap = finite(item.capRatePct) / 100;
   const capitalisedValue = cap > 0 ? Math.max(0, netOperatingIncome) / cap : 0;
+  const lettingUpAllowance = annualGrossRent * (nonNegative(item.lettingUpVacancyMonths) / 12);
   const incentiveAllowance = annualGrossRent * (nonNegative(item.leasingIncentiveMonths) / 12);
   const lettingFee = annualGrossRent * (nonNegative(item.lettingFeePct) / 100);
-  const value = Math.max(0, capitalisedValue - incentiveAllowance - lettingFee);
+  const value = Math.max(0, capitalisedValue - lettingUpAllowance - incentiveAllowance - lettingFee);
   return {
     annualGrossRent,
     vacancyAllowance,
     outgoings,
     netOperatingIncome,
     capitalisedValue,
+    lettingUpAllowance,
     incentiveAllowance,
     lettingFee,
     value,
@@ -97,10 +133,8 @@ export function holdItemValuation(item: BuildToHoldItem): HoldValuation {
 }
 
 /**
- * Margin-scheme land allocation.
- * The margin-scheme land cost is apportioned across ALL revenue lines in proportion to gross value,
- * so that land attributable to standard-rated or exempt supplies is not shifted onto margin-scheme supplies.
- * If total gross value is zero, the land cost is split equally across margin-scheme lines.
+ * Margin-scheme land allocation and revenue summary.
+ * Retained Build-to-Hold assets are valued ex-GST (no 1/11th GST deduction, no sale transaction).
  */
 export function summariseRevenue(scenario: FeasibilityScenario, landPriceOverride?: number): RevenueSummary {
   const landPrice = landPriceOverride ?? nonNegative(scenario.land.purchasePrice);
@@ -108,8 +142,7 @@ export function summariseRevenue(scenario: FeasibilityScenario, landPriceOverrid
     scenario.land.originalLandCostForMarginScheme != null && landPriceOverride == null
       ? nonNegative(scenario.land.originalLandCostForMarginScheme)
       : scenario.land.originalLandCostForMarginScheme != null && landPriceOverride != null
-        ? // When solving for land price, keep the margin land cost proportional to the entered relationship.
-          nonNegative(scenario.land.originalLandCostForMarginScheme) *
+        ? nonNegative(scenario.land.originalLandCostForMarginScheme) *
           (nonNegative(scenario.land.purchasePrice) > 0
             ? landPrice / nonNegative(scenario.land.purchasePrice)
             : 1)
@@ -120,31 +153,43 @@ export function summariseRevenue(scenario: FeasibilityScenario, landPriceOverrid
       const count = nonNegative(item.count);
       const gross = sellItemGross(item);
       const presale = Math.min(count, nonNegative(item.presaleCount));
+      const presaleFraction = count > 0 ? presale / count : 0;
       return {
         name: item.name,
         kind: item.kind,
         category: item.category,
+        disposition: undefined as HoldDisposition | undefined,
+        isSold: true,
+        isResidentialWithholding: isResidentialSaleLine(scenario, item),
         units: count,
         grossValue: gross,
         gstBasis: item.gstBasis,
-        presaleValue: count > 0 ? gross * (presale / count) : 0,
+        presaleFraction,
+        presaleValue: gross * presaleFraction,
         realisationMonth: Math.max(0, Math.round(finite(item.settlementMonth))),
         marketingStartMonth: Math.max(0, Math.round(finite(item.startSaleMonth))),
         transactions: count,
       };
     }
     const v = holdItemValuation(item);
+    const disposition: HoldDisposition = item.disposition ?? "retain";
+    const isSold = disposition === "sell";
     return {
       name: item.name,
       kind: item.kind,
       category: item.category,
+      disposition,
+      isSold,
+      isResidentialWithholding: false,
       units: 1,
       grossValue: v.value,
-      gstBasis: item.valuationGstBasis,
+      // Retained build-to-hold assets are already capitalised ex-GST — never deduct 1/11th GST.
+      gstBasis: isSold ? item.valuationGstBasis : ("exempt" as GstBasis),
+      presaleFraction: 0,
       presaleValue: 0,
       realisationMonth: Math.max(0, Math.round(finite(item.completionMonth))),
       marketingStartMonth: Math.max(0, Math.round(finite(item.completionMonth))),
-      transactions: 1,
+      transactions: isSold ? 1 : 0,
     };
   });
 
@@ -157,30 +202,40 @@ export function summariseRevenue(scenario: FeasibilityScenario, landPriceOverrid
       if (totalGross > 0) allocated = marginLand * (r.grossValue / totalGross);
       else if (marginLines > 0) allocated = marginLand / marginLines;
     }
-    const gst = gstOnSale({ grossSale: r.grossValue, basis: r.gstBasis, allocatedLandCost: allocated });
+    const gst = r.isSold
+      ? gstOnSale({ grossSale: r.grossValue, basis: r.gstBasis, allocatedLandCost: allocated })
+      : 0;
+    const presaleNetValue = Math.max(0, r.grossValue - gst) * r.presaleFraction;
     return {
       name: r.name,
       kind: r.kind,
       category: r.category,
+      ...(r.disposition ? { disposition: r.disposition } : {}),
+      isSold: r.isSold,
+      isResidentialWithholding: r.isResidentialWithholding && gst > 0,
       units: r.units,
       grossValue: r.grossValue,
       gstBasis: r.gstBasis,
       allocatedLandCost: allocated,
       gst,
       presaleValue: r.presaleValue,
+      presaleNetValue,
       realisationMonth: r.realisationMonth,
       marketingStartMonth: r.marketingStartMonth,
     };
   });
 
   const grv = lines.reduce((s, l) => s + l.grossValue, 0);
+  const sellableGrv = lines.reduce((s, l) => s + (l.isSold ? l.grossValue : 0), 0);
   const gst = lines.reduce((s, l) => s + l.gst, 0);
   return {
     lines,
     grv,
+    sellableGrv,
     gst,
     netGrv: grv - gst,
     presaleValue: lines.reduce((s, l) => s + l.presaleValue, 0),
+    presaleNetValue: lines.reduce((s, l) => s + l.presaleNetValue, 0),
     saleTransactions: raw.reduce((s, r) => s + r.transactions, 0),
     units: raw.reduce((s, r) => s + r.units, 0),
   };
@@ -211,11 +266,21 @@ export interface CostSummary {
   sellingTotal: number;
 }
 
+export function resolvedScenarioGfa(scenario: FeasibilityScenario, ctx: ResolvedContext = {}): number {
+  const gfa = scenario.construction.gfaM2 ?? scenario.gfaM2 ?? ctx.studyGfaM2;
+  return nonNegative(gfa);
+}
+
 export function constructionBaseCost(scenario: FeasibilityScenario, ctx: ResolvedContext = {}): number {
   const c = scenario.construction;
   if (c.baseCost != null && Number.isFinite(c.baseCost)) return nonNegative(c.baseCost);
-  const gfa = c.gfaM2 ?? ctx.studyGfaM2;
-  return nonNegative(c.ratePerM2) * nonNegative(gfa);
+  const gfa = resolvedScenarioGfa(scenario, ctx);
+  return nonNegative(c.ratePerM2) * gfa;
+}
+
+export function hasItemisedConsultants(scenario: FeasibilityScenario): boolean {
+  const items = scenario.consultants?.items;
+  return items != null && Object.values(items).some((v) => typeof v === "number" && Number.isFinite(v));
 }
 
 export function constructionEndMonth(scenario: FeasibilityScenario): number {
@@ -235,16 +300,42 @@ export function programMonths(scenario: FeasibilityScenario): number {
   return Math.max(1, latest);
 }
 
-/** Project months (1..totalMonths) at which the land is held at midnight on 30 June. */
+/**
+ * Project months (1..totalMonths) at which the developer holds the land at midnight on 30 June.
+ *
+ * QLD Land Tax Act 2010: liability is assessed on land owned at midnight 30 June.
+ * - Land must have settled on or before month m (m >= landSettlement).
+ * - If all stock is sold (no retained Build-to-Hold assets) and the final sale settles in or before
+ *   a June month m (m >= latestSaleMonth), the developer no longer owns the land at midnight 30 June,
+ *   so land tax is not charged in that June settlement month.
+ */
 export function landTaxAssessmentMonths(scenario: FeasibilityScenario, totalMonths = programMonths(scenario)): number[] {
   const startCal = Math.min(12, Math.max(1, Math.round(finite(scenario.program?.startCalendarMonth, 7))));
   const landSettlement = Math.max(0, Math.round(finite(scenario.land.settlementMonth)));
+
+  const hasRetainedHold = scenario.revenueItems.some(
+    (it) => it.kind === "build-to-hold" && (it.disposition ?? "retain") === "retain",
+  );
+  const soldItems = scenario.revenueItems.filter(
+    (it) => it.kind === "build-to-sell" || (it.kind === "build-to-hold" && it.disposition === "sell"),
+  );
+  const latestDisposalMonth =
+    !hasRetainedHold && soldItems.length > 0
+      ? Math.max(
+          ...soldItems.map((it) =>
+            Math.max(0, Math.round(finite(it.kind === "build-to-sell" ? it.settlementMonth : it.completionMonth))),
+          ),
+        )
+      : null;
+
   const months: number[] = [];
   for (let m = 1; m <= totalMonths; m++) {
-    // Calendar month at the END of project month m. Month m covers the m-th month after start.
-    // If the project starts at the beginning of startCal, project month m ends at the end of calendar month startCal + m - 1.
+    // Calendar month at the END of project month m.
     const calMonth = ((startCal - 1 + m - 1) % 12) + 1;
-    if (calMonth === 6 && m >= landSettlement) months.push(m);
+    if (calMonth !== 6) continue;
+    if (m < landSettlement) continue;
+    if (latestDisposalMonth != null && m >= latestDisposalMonth) continue;
+    months.push(m);
   }
   return months;
 }
@@ -258,21 +349,19 @@ export function summariseCosts(
   const landPrice = landPriceOverride ?? nonNegative(scenario.land.purchasePrice);
   const residentialLand = scenario.land.residentialLandForAfad ?? scenario.developmentType !== "commercial";
   const transferDuty =
-    scenario.land.transferDutyOverride != null && landPriceOverride == null
+    scenario.land.transferDutyOverride != null
       ? nonNegative(scenario.land.transferDutyOverride)
-      : scenario.land.transferDutyOverride != null && landPriceOverride != null
-        ? // Override scales only if it was a fixed figure; keep it fixed.
-          nonNegative(scenario.land.transferDutyOverride)
-        : qldTransferDuty(landPrice, {
-            isForeignAcquirer: scenario.land.isForeignAcquirer ?? false,
-            residentialLand,
-          }).totalDuty;
+      : qldTransferDuty(landPrice, {
+          isForeignAcquirer: scenario.land.isForeignAcquirer ?? false,
+          residentialLand,
+        }).totalDuty;
   const landLegal = nonNegative(scenario.land.legalAndDueDiligence);
 
   const constructionBase = constructionBaseCost(scenario, ctx);
   const siteworks = nonNegative(scenario.construction.siteworksAndCivil);
-  const contingency = (constructionBase + siteworks) * (nonNegative(scenario.construction.contingencyPct) / 100);
-  const constructionTotal = constructionBase + siteworks + contingency;
+  const baseAndCivil = constructionBase + siteworks;
+  const contingency = baseAndCivil * (nonNegative(scenario.construction.contingencyPct) / 100);
+  const constructionTotal = baseAndCivil + contingency;
 
   const items = scenario.consultants?.items;
   const itemised = items
@@ -285,10 +374,9 @@ export function summariseCosts(
       nonNegative(items.valuation) +
       nonNegative(items.other)
     : 0;
-  const hasItemised = items != null && Object.values(items).some((v) => typeof v === "number" && Number.isFinite(v));
-  const consultants = hasItemised
+  const consultants = hasItemisedConsultants(scenario)
     ? itemised
-    : (constructionBase + siteworks) * (nonNegative(scenario.consultants?.feePctOfConstruction) / 100);
+    : baseAndCivil * (nonNegative(scenario.consultants?.feePctOfConstruction) / 100);
 
   const st = scenario.statutory;
   const councilDaBaFees = nonNegative(st?.councilDaBaFees);
@@ -296,11 +384,16 @@ export function summariseCosts(
     st?.dwellingCount != null
       ? nonNegative(st.dwellingCount)
       : scenario.revenueItems.reduce((s, r) => s + (r.kind === "build-to-sell" ? nonNegative(r.count) : 1), 0);
+  const gfaForInfra = resolvedScenarioGfa(scenario, ctx);
   const infrastructureCharges =
     st?.infrastructureCharges != null
       ? nonNegative(st.infrastructureCharges)
-      : nonNegative(st?.infrastructureRatePerDwelling) * dwellingCount;
-  const qleave = st?.qleaveOverride != null ? nonNegative(st.qleaveOverride) : qleaveLevy(constructionTotal);
+      : st?.infrastructureRatePerM2Gfa != null
+        ? nonNegative(st.infrastructureRatePerM2Gfa) * gfaForInfra
+        : nonNegative(st?.infrastructureRatePerDwelling) * dwellingCount;
+
+  // QLeave applies to ex-GST base build + civil cost (excluding contingency) when >= $150,000.
+  const qleave = st?.qleaveOverride != null ? nonNegative(st.qleaveOverride) : qleaveLevy(baseAndCivil);
 
   const h = scenario.holding;
   const totalMonths = programMonths(scenario);
@@ -323,7 +416,8 @@ export function summariseCosts(
   const landTaxTotal = landTaxAnnual * landTaxEvents;
 
   const selling = scenario.selling;
-  const agentCommission = revenue.grv * (nonNegative(selling?.agentCommissionPct) / 100);
+  // Retained Build-to-Hold assets incur no selling commission or selling legal fees.
+  const agentCommission = revenue.sellableGrv * (nonNegative(selling?.agentCommissionPct) / 100);
   const marketing = nonNegative(selling?.marketingBudget);
   const sellingLegal = nonNegative(selling?.legalPerSale) * revenue.saleTransactions;
 
@@ -372,7 +466,6 @@ export function drawdownWeights(curve: DrawdownCurve, n: number): number[] {
         break;
       case "s-curve":
       default: {
-        // Smoothstep cumulative curve 3t² − 2t³, differenced into monthly increments.
         const t1 = (i + 1) / months;
         const t0 = i / months;
         const c1 = 3 * t1 * t1 - 2 * t1 * t1 * t1;

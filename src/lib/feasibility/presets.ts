@@ -62,6 +62,7 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
   switch (preset) {
     case "residential-townhouses":
       return createDefaultStudy({
+        presetOrigin: "residential-townhouses",
         id: studyId,
         name: "Residential Townhouses Feasibility",
         site: { siteAreaM2: 2000, zoning: "Medium Density Residential", gfaM2: 1850, nsaM2: 1550 },
@@ -120,6 +121,7 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
 
     case "residential-subdivision":
       return createDefaultStudy({
+        presetOrigin: "residential-subdivision",
         id: studyId,
         name: "Residential Subdivision Feasibility",
         site: { siteAreaM2: 8500, zoning: "Low Density Residential" },
@@ -178,6 +180,7 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
 
     case "commercial-hold":
       return createDefaultStudy({
+        presetOrigin: "commercial-hold",
         id: studyId,
         name: "Commercial Build-to-Hold Feasibility",
         site: { siteAreaM2: 3500, zoning: "Industrial / Commercial", gfaM2: 2100, nsaM2: 2000 },
@@ -199,6 +202,8 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
                 leasingIncentiveMonths: 6,
                 lettingFeePct: 12,
                 completionMonth: 22,
+                lettingUpVacancyMonths: 3,
+                disposition: "retain",
                 valuationGstBasis: defaultGstBasis("commercial", "build-to-hold"),
               },
             ],
@@ -235,6 +240,7 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
 
     case "commercial-sell":
       return createDefaultStudy({
+        presetOrigin: "commercial-sell",
         id: studyId,
         name: "Commercial Strata Feasibility",
         site: { siteAreaM2: 4000, zoning: "Medium Impact Industry", gfaM2: 2400, nsaM2: 2200 },
@@ -292,6 +298,7 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
 
     case "mixed-use":
       return createDefaultStudy({
+        presetOrigin: "mixed-use",
         id: studyId,
         name: "Mixed-Use Development Feasibility",
         site: { siteAreaM2: 1800, zoning: "Principal Centre / Mixed Use", gfaM2: 3400, nsaM2: 2700 },
@@ -325,7 +332,9 @@ export function createStudyFromPreset(preset: FeasibilityPresetKey): Feasibility
                 leasingIncentiveMonths: 3,
                 lettingFeePct: 10,
                 completionMonth: 26,
-                valuationGstBasis: "standard",
+                lettingUpVacancyMonths: 3,
+                disposition: "retain",
+                valuationGstBasis: defaultGstBasis("mixed-use", "build-to-hold"),
               },
             ],
             land: { purchasePrice: 3_000_000, settlementMonth: 1, legalAndDueDiligence: 25_000, isForeignAcquirer: false },

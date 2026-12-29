@@ -3,8 +3,9 @@
  *
  * Conventions
  * - All money amounts are AUD.
- * - Revenue prices and capitalised values are GST-INCLUSIVE where GST applies.
- * - All cost inputs are EX-GST (input tax credits are assumed claimable).
+ * - Revenue prices for build-to-sell items are GST-INCLUSIVE where GST applies.
+ * - Retained build-to-hold capitalised values are EX-GST (no 1/11th GST deduction).
+ * - All cost inputs are EX-GST (input tax credits are assumed claimable on taxable supplies).
  * - Percentages are stored as percent numbers (e.g. 20 means 20%), not decimals.
  * - Months are integer project months; month 0 is the project start month.
  */
@@ -17,6 +18,9 @@ export type GstBasis = "standard" | "margin-scheme" | "exempt";
 export type DrawdownCurve = "s-curve" | "linear" | "front-loaded" | "back-loaded";
 
 export type LandTaxEntity = "company-trust" | "individual" | "exempt";
+
+/** Disposition of a completed Build-to-Hold income-producing asset. */
+export type HoldDisposition = "retain" | "sell";
 
 /** Revenue from selling completed product (lots, dwellings, strata units, commercial stock). */
 export interface BuildToSellItem {
@@ -41,11 +45,12 @@ export interface BuildToSellItem {
   settlementMonth: number;
 }
 
-/** Revenue from retaining and capitalising completed income-producing product. */
+/** Revenue from retaining or selling a completed income-producing product on capitalisation. */
 export interface BuildToHoldItem {
   kind: "build-to-hold";
   name: string;
   category: string;
+  /** GLA / NLA in m². */
   nlaM2: number;
   grossRentPerM2Pa: number;
   outgoingsPerM2Pa?: number;
@@ -53,12 +58,17 @@ export interface BuildToHoldItem {
   capRatePct: number;
   /** Structural vacancy allowance, percent of gross rent. */
   vacancyPct?: number;
+  /** Letting-up vacancy allowance on completion in months of gross rent, deducted from value. */
+  lettingUpVacancyMonths?: number;
   /** Rent-free / incentive allowance in months of gross rent, deducted from value. */
   leasingIncentiveMonths?: number;
   /** Letting fee, percent of annual gross rent, deducted from value. */
   lettingFeePct?: number;
-  /** Month the completed asset is realised (sold or valued as complete). */
+  /** Month the completed asset is valued as complete (retain) or sold on completion (sell). */
   completionMonth: number;
+  /** Whether the completed asset is retained (default: no GST deduction or selling costs) or sold on completion. */
+  disposition?: HoldDisposition;
+  /** GST basis used only when disposition === "sell". Ignored when retained. */
   valuationGstBasis: GstBasis;
 }
 
@@ -84,14 +94,14 @@ export interface ConstructionInputs {
   /** Lump-sum base build cost (ex-GST). Takes precedence over ratePerM2. */
   baseCost?: number;
   ratePerM2?: number;
-  /** GFA used with ratePerM2. Defaults to the study site GFA when evaluated through a study. */
+  /** GFA used with ratePerM2. Defaults to the scenario or study site GFA. */
   gfaM2?: number;
   siteworksAndCivil?: number;
   contingencyPct?: number;
   startMonth?: number;
   durationMonths?: number;
   drawdownCurve?: DrawdownCurve;
-  /** Annual cost escalation, percent. Applied in the monthly DCF only. */
+  /** Annual cost escalation, percent. Applied in the monthly DCF only (flows to build, % consultants and QLeave). */
   escalationPctPa?: number;
 }
 
@@ -114,12 +124,15 @@ export interface ConsultantInputs {
 
 export interface StatutoryInputs {
   councilDaBaFees?: number;
-  /** Total infrastructure charges. Takes precedence over ratePerDwelling. */
+  /** Total infrastructure charges. Takes precedence over per-dwelling and per-m² GFA rates. */
   infrastructureCharges?: number;
+  /** Residential infrastructure rate ($/dwelling or lot). */
   infrastructureRatePerDwelling?: number;
-  /** Dwelling / lot count for infrastructure charges. Defaults to total build-to-sell units plus one per hold item. */
+  /** Commercial / industrial infrastructure rate ($/m² GFA). */
+  infrastructureRatePerM2Gfa?: number;
+  /** Dwelling / lot count for residential infrastructure charges. Defaults to total build-to-sell units plus one per hold item. */
   dwellingCount?: number;
-  /** If omitted, QLeave is 0.75% of ex-GST construction cost (incl. contingency) when that cost exceeds $150,000. */
+  /** If omitted, QLeave is 0.575% of ex-GST base build + civil (excl. contingency) when that cost is $150,000 or more. */
   qleaveOverride?: number;
 }
 
@@ -129,10 +142,11 @@ export interface HoldingInputs {
   insurancePa?: number;
   securityAndMaintenancePa?: number;
   landTaxEntity?: LandTaxEntity;
-  /** Taxable land value. Defaults to the land purchase price. */
+  /** Valuer-General statutory site value for QLD land tax. Defaults to the land purchase price if blank. */
   landValueForTax?: number;
   /** Annual land tax override. */
   landTaxOverride?: number;
+  /** Foreign / absentee owner flag (applies QRO absentee scale for individuals + 3% surcharge above $350,000). */
   isForeignOwner?: boolean;
 }
 
@@ -145,15 +159,16 @@ export interface SellingInputs {
 export interface FundingInputs {
   /** Equity contributed before senior debt is drawn. If omitted, required equity is auto-calculated above the senior debt facility limit. Explicit 0 is honoured. */
   equityContribution?: number;
-  /** Senior debt cap as % of Net GRV. Omitted = unconstrained. */
+  /** Senior debt cap as % of Net GRV (ex-GST). Omitted = unconstrained. */
   seniorDebtMaxLvrPct?: number;
   /** Senior debt cap as % of TDC excluding finance. Omitted = unconstrained. */
   seniorDebtMaxLtcPct?: number;
   interestRatePa?: number;
+  /** Undrawn commitment / line fee (% p.a. on undrawn facility limit). */
   lineFeePctPa?: number;
   establishmentFeePct?: number;
   valuationAndQsFees?: number;
-  /** DCF: capitalise interest and line fees into the loan (default true). If false they are paid in cash monthly. */
+  /** DCF: capitalise interest and line fees into the loan up to facilityLimit (default true). If false they are paid in cash monthly. */
   capitaliseInterest?: boolean;
   presaleDebtCoverTargetPct?: number;
 }
@@ -177,6 +192,10 @@ export interface FeasibilityScenario {
   id: string;
   name: string;
   developmentType: DevelopmentType;
+  /** Optional scenario-level GFA (m²). Overrides study site GFA for this scenario when set. */
+  gfaM2?: number;
+  /** Optional scenario-level GLA / NLA (m²). Overrides study site NSA/NLA for this scenario when set. */
+  glaNlaM2?: number;
   revenueItems: RevenueItem[];
   land: LandInputs;
   construction: ConstructionInputs;
@@ -211,6 +230,8 @@ export interface FeasibilityStudy {
   linkedInspectionLabel?: string | null;
   /** Optional copy of site and evidence taken from the linked inspection at link time. */
   linkedInspectionSnapshot?: LinkedInspectionSnapshot | null;
+  /** Preset key if created from a preset, so linking an inspection can replace placeholder site values. */
+  presetOrigin?: string | null;
   site: SitePlanningEnvelope;
   scenarios: FeasibilityScenario[];
 }
@@ -247,7 +268,6 @@ export interface LinkedLeaseSnapshot {
 
 /**
  * Site, planning and market evidence imported from an existing inspection / valuation report.
- * Phase 2/3 maps Supabase inspection rows and report drafts into this shape.
  */
 export interface LinkedInspectionSnapshot {
   inspectionId: string;

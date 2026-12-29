@@ -62,7 +62,11 @@ import {
   snapshotFromInspection,
   linkStudyToInspection,
   unlinkStudyFromInspection,
+  landTaxAssessmentMonths,
+  normalizeFeasibilityStudy,
 } from "./index";
+import { createStudyFromPreset } from "./presets";
+import { mapInspectionRow } from "./storage";
 import type { FeasibilityScenario } from "./types";
 
 function townhouse(gst: "standard" | "margin-scheme" | "exempt" = "margin-scheme"): FeasibilityScenario {
@@ -248,10 +252,10 @@ describe("QLD statutory calculators", () => {
     expect(r.surcharge).toBeCloseTo(0.03 * 650_000, 2);
   });
 
-  it("charges QLeave only above $150,000", () => {
-    expect(qleaveLevy(150_000)).toBe(0);
-    expect(qleaveLevy(150_001)).toBeCloseTo(150_001 * 0.0075, 2);
-    expect(qleaveLevy(1_000_000)).toBe(7_500);
+  it("charges QLeave at 0.575% on ex-GST work of $150,000 or more", () => {
+    expect(qleaveLevy(149_999)).toBe(0);
+    expect(qleaveLevy(150_000)).toBeCloseTo(150_000 * 0.00575, 2);
+    expect(qleaveLevy(1_000_000)).toBe(5_750);
   });
 
   it("calculates GST bases", () => {
@@ -274,7 +278,7 @@ describe("static feasibility", () => {
     expect(exempt.gst).toBe(0);
     expect(margin.netProfit).toBeGreaterThan(standard.netProfit);
     expect(margin.costs.transferDuty).toBe(qldTransferDuty(1_800_000).totalDuty);
-    expect(margin.costs.qleave).toBeCloseTo(margin.costs.constructionTotal * 0.0075, 2);
+    expect(margin.costs.qleave).toBeCloseTo((margin.costs.constructionBase + margin.costs.siteworksAndCivil) * 0.00575, 2);
     expect(Number.isFinite(margin.tdc)).toBe(true);
     expect(margin.marginOnCostPct).not.toBeNull();
   });
@@ -508,5 +512,225 @@ describe("defaults and inspection linking", () => {
     expect(study.site.siteAreaM2).toBe(2000);
     expect(study.site.zoning).toBe("User zoning");
     expect(unlinkStudyFromInspection(study).linkedInspectionId).toBeNull();
+  });
+});
+
+describe("feasibility audit fixes (math, GST, QLD statutory & integration)", () => {
+  it("does not deduct 1/11th GST on retained Build-to-Hold assets even if valuationGstBasis is standard", () => {
+    const sc = commercialHold();
+    sc.revenueItems[0] = {
+      ...(sc.revenueItems[0] as Extract<FeasibilityScenario["revenueItems"][number], { kind: "build-to-hold" }>),
+      disposition: "retain",
+      valuationGstBasis: "standard",
+    };
+    const r = runStaticFeasibility(sc);
+    expect(r.gst).toBe(0);
+    expect(r.revenue.netGrv).toBeCloseTo(r.grv, 4);
+
+    // Selling on completion with standard GST DOES apply 1/11th GST.
+    sc.revenueItems[0] = { ...sc.revenueItems[0], disposition: "sell", valuationGstBasis: "standard" };
+    const sold = runStaticFeasibility(sc);
+    expect(sold.gst).toBeCloseTo(sold.grv / 11, 4);
+  });
+
+  it("calculates QLeave on base build + civil excluding contingency and flows escalation in DCF", () => {
+    const sc = townhouse("margin-scheme");
+    sc.construction.baseCost = 2_000_000;
+    sc.construction.siteworksAndCivil = 200_000;
+    sc.construction.contingencyPct = 10; // contingency = $220k, must be excluded from QLeave
+    const s = runStaticFeasibility(sc);
+    expect(s.costs.qleave).toBeCloseTo(2_200_000 * 0.00575, 2);
+
+    // With 10% p.a. escalation in DCF, QLeave and %-based consultants escalate.
+    const baseDcf = runDcfFeasibility({ ...sc, construction: { ...sc.construction, escalationPctPa: 0 } });
+    const escDcf = runDcfFeasibility({ ...sc, construction: { ...sc.construction, escalationPctPa: 10 } });
+    expect(escDcf.costs.qleave).toBeGreaterThan(baseDcf.costs.qleave);
+    expect(escDcf.costs.consultants).toBeGreaterThan(baseDcf.costs.consultants);
+  });
+
+  it("applies QRO absentee scale + 3% surcharge for foreign individuals and excludes June settlement month", () => {
+    // QRO official example: $400,000 absentee => $1,450 + 1.7% * $50,000 = $2,300 base + 3% * $50,000 = $1,500 surcharge = $3,800
+    const qroExample = qldLandTax(400_000, "individual", { isForeignOwner: true });
+    expect(qroExample.baseTax).toBe(2_300);
+    expect(qroExample.surcharge).toBe(1_500);
+    expect(qroExample.totalTax).toBe(3_800);
+
+    // Above $5M, absentee individual marginal rate is 2.0% (vs 2.25% for company/trust)
+    const absentee6m = qldLandTax(6_000_000, "individual", { isForeignOwner: true });
+    expect(absentee6m.baseTax).toBe(75_000 + 0.02 * 1_000_000);
+    expect(absentee6m.surcharge).toBe(0.03 * (6_000_000 - 350_000));
+
+    // June settlement month timing: start July (month 7), settle all lots at Month 12 (June) => 0 land tax events
+    const juneSettle = createDefaultScenario({
+      id: "june",
+      name: "June settle",
+      revenueItems: [
+        { kind: "build-to-sell", name: "Lots", category: "lot", count: 4, pricePerUnit: 500_000, gstBasis: "margin-scheme", settlementMonth: 12 },
+      ],
+      land: { purchasePrice: 1_000_000, settlementMonth: 0 },
+      construction: { baseCost: 400_000, startMonth: 2, durationMonths: 8 },
+      program: { startCalendarMonth: 7 },
+    });
+    expect(landTaxAssessmentMonths(juneSettle)).toEqual([]);
+
+    // Settle at Month 18 (Dec next year) => Month 12 (June) IS assessed (1 event)
+    juneSettle.revenueItems[0] = { ...juneSettle.revenueItems[0]!, settlementMonth: 18 } as typeof juneSettle.revenueItems[0];
+    expect(landTaxAssessmentMonths(juneSettle)).toEqual([12]);
+  });
+
+  it("applies no GST lag to Div 81 statutory/holding items and remits residential sales GST at settlement", () => {
+    const sc = createDefaultScenario({
+      id: "div81",
+      name: "Div 81 test",
+      developmentType: "residential",
+      revenueItems: [
+        {
+          kind: "build-to-sell",
+          name: "Houses",
+          category: "townhouse",
+          count: 2,
+          pricePerUnit: 1_100_000,
+          gstBasis: "standard",
+          settlementMonth: 12,
+        },
+      ],
+      land: { purchasePrice: 800_000, settlementMonth: 0 },
+      construction: { baseCost: 0, siteworksAndCivil: 0, startMonth: 1, durationMonths: 6 },
+      consultants: { feePctOfConstruction: 0 },
+      statutory: { councilDaBaFees: 50_000, infrastructureCharges: 60_000, qleaveOverride: 5_000 },
+      holding: { councilRatesPa: 12_000, waterRatesPa: 6_000, insurancePa: 0, landTaxEntity: "company-trust" },
+      selling: { agentCommissionPct: 0, marketingBudget: 0, legalPerSale: 0 },
+      program: { startCalendarMonth: 7, gstCashFlowLagMonths: 2 },
+    });
+    const dcf = runDcfFeasibility(sc);
+    // All costs in this scenario are land + Div 81 statutory + Div 81 council/water/land tax => zero GST paid on costs!
+    const totalGstPaid = dcf.months.reduce((s, m) => s + m.gstPaidOnCosts, 0);
+    expect(totalGstPaid).toBe(0);
+    // Residential sale GST is withheld and remitted at settlement (month 12), NOT lagged to month 14.
+    expect(dcf.months[12]?.gstOnRevenue).toBeCloseTo(200_000, 2);
+    expect(dcf.months[14]?.gstOnRevenue).toBe(0);
+  });
+
+  it("charges no selling commission or selling legal fees on retained Build-to-Hold assets and applies letting-up vacancy", () => {
+    const sc = commercialHold();
+    const hold = sc.revenueItems[0] as Extract<FeasibilityScenario["revenueItems"][number], { kind: "build-to-hold" }>;
+    hold.disposition = "retain";
+    hold.lettingUpVacancyMonths = 3;
+    const s = runStaticFeasibility(sc);
+    expect(s.costs.agentCommission).toBe(0);
+    expect(s.costs.sellingLegal).toBe(0);
+    // Marketing budget (e.g. leasing campaign) is kept if entered, commission & sale legals are 0.
+    expect(s.costs.sellingTotal).toBe(40_000);
+    const val = holdItemValuation(hold);
+    expect(val.lettingUpAllowance).toBeCloseTo((2_000 * 450 * 3) / 12, 2);
+  });
+
+  it("caps capitalised interest at facilityLimit and flags facilityLimitBreached", () => {
+    const sc = townhouse("margin-scheme");
+    // Force a very tight facility limit and zero committed equity so debt hits facilityLimit and capitalised interest would otherwise breach it.
+    sc.funding = {
+      equityContribution: 0,
+      seniorDebtMaxLvrPct: 20,
+      seniorDebtMaxLtcPct: 20,
+      interestRatePa: 12,
+      lineFeePctPa: 1,
+      capitaliseInterest: true,
+    };
+    const dcf = runDcfFeasibility(sc);
+    expect(dcf.facilityLimit).not.toBeNull();
+    expect(dcf.facilityLimitBreached).toBe(true);
+    expect(dcf.peakDebt).toBeLessThan((dcf.facilityLimit ?? 0) + 0.01);
+    expect(dcf.equityShortfall).toBeGreaterThan(0);
+  });
+
+  it("computes stable negative RLV even when project revenue is below non-land costs", () => {
+    const sc = townhouse("standard");
+    sc.revenueItems[0] = {
+      ...(sc.revenueItems[0] as Extract<FeasibilityScenario["revenueItems"][number], { kind: "build-to-sell" }>),
+      pricePerUnit: 250_000, // far below build cost
+    };
+    const rlv = solveResidualLandValue(sc, { targetMdcPct: 20 });
+    expect(rlv.converged).toBe(true);
+    expect(Number.isFinite(rlv.residualLandValue)).toBe(true);
+    expect(rlv.residualLandValue).toBeLessThan(0);
+  });
+
+  it("imports ciLandSales and ciLeaseComps from report_extras.reportMeta and allows preset site import", () => {
+    const mapped = mapInspectionRow({
+      id: "insp-ci-1",
+      status: "draft",
+      updated_at: "2026-12-29T00:00:00Z",
+      form_values: {
+        prop_address: "99 Commercial Rd",
+        prop_suburb: "Brisbane",
+        prop_sitearea: "3,200",
+        prop_areaunit: "m2",
+        prop_zoning: "General Industry",
+      },
+      report_extras: {
+        sales: [{ id: "s1", address: "10 Sale Rd", salePrice: "$2,500,000", landArea: "2000" }],
+        reportMeta: {
+          ciLandSales: [
+            { id: "ls1", address: "5 Vacant Way", date: "2026-08-01", price: "$1,400,000", landArea: "2,800", landUnit: "m2", notes: "Level site" },
+          ],
+          ciLeaseComps: [
+            { id: "lc1", address: "8 Lease Ave", date: "2026-09-15", leaseAmount: "$220,000", nla: "1,000", netRentPerM2: "220", notes: "5+5yr" },
+          ],
+        },
+      },
+    });
+    expect(mapped.snapshot.landSales).toHaveLength(1);
+    expect(mapped.snapshot.landSales?.[0]?.salePrice).toBe(1_400_000);
+    expect(mapped.snapshot.landSales?.[0]?.saleDate).toBe("2026-08-01");
+    expect(mapped.snapshot.leaseEvidence).toHaveLength(1);
+    expect(mapped.snapshot.leaseEvidence?.[0]?.netRentPa).toBe(220_000);
+    expect(mapped.snapshot.leaseEvidence?.[0]?.netRentPerM2Pa).toBe(220);
+
+    // Linking onto a preset study imports the real inspection site details (not blocked by preset placeholders).
+    const presetStudy = createStudyFromPreset("commercial-hold");
+    const linked = linkStudyToInspection(presetStudy, mapped.snapshot);
+    expect(linked.site.siteAreaM2).toBe(3_200);
+    expect(linked.site.zoning).toBe("General Industry");
+    expect(linked.site.address).toBe("99 Commercial Rd, Brisbane");
+  });
+
+  it("normalises older saved feasibility JSON cleanly without data loss", () => {
+    const legacyRaw = {
+      id: "legacy-1",
+      name: "Old Saved Study",
+      inspectionId: "old-insp-42",
+      site: { address: "1 Old Rd", siteAreaM2: 1200 },
+      scenarios: [
+        {
+          id: "sc-1",
+          name: "Old Scenario",
+          developmentType: "commercial" as const,
+          revenueItems: [
+            {
+              kind: "build-to-hold" as const,
+              name: "Old Warehouse",
+              category: "industrial",
+              nlaM2: 800,
+              grossRentPerM2Pa: 200,
+              capRatePct: 6.5,
+              completionMonth: 16,
+              valuationGstBasis: "standard" as const,
+            },
+          ],
+          land: { purchasePrice: 900_000 },
+          construction: { baseCost: 1_500_000 },
+        },
+      ],
+    };
+    const norm = normalizeFeasibilityStudy(legacyRaw);
+    expect(norm.linkedInspectionId).toBe("old-insp-42");
+    expect(norm.scenarios[0]?.program?.startCalendarMonth).toBe(7);
+    const hold = norm.scenarios[0]?.revenueItems[0];
+    expect(hold?.kind === "build-to-hold" ? hold.disposition : null).toBe("retain");
+    // Runs cleanly through both Static and DCF with no GST deducted on retained asset.
+    const st = runStaticFeasibility(norm.scenarios[0]!);
+    const dcf = runDcfFeasibility(norm.scenarios[0]!);
+    expect(st.gst).toBe(0);
+    expect(Number.isFinite(dcf.tdc)).toBe(true);
   });
 });

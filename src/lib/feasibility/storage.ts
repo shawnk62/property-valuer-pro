@@ -6,6 +6,7 @@
  */
 
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { normalizeFeasibilityStudy } from "./defaults";
 import {
   snapshotFromInspection,
   toInspectionPickerItem,
@@ -70,6 +71,7 @@ function readLocalRecords(): StoredFeasibilityRecord[] {
     if (!Array.isArray(parsed)) return [];
     return (parsed as StoredFeasibilityRecord[])
       .filter((r) => r && typeof r.id === "string" && r.study && typeof r.study === "object")
+      .map((r) => ({ ...r, study: normalizeFeasibilityStudy(r.study) }))
       .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   } catch {
     return [];
@@ -91,7 +93,7 @@ function upsertLocalRecord(study: FeasibilityStudy): StoredFeasibilityRecord {
   const prev = existing.find((r) => r.id === study.id);
   const record: StoredFeasibilityRecord = {
     id: study.id,
-    study,
+    study: normalizeFeasibilityStudy(study),
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   };
@@ -118,12 +120,12 @@ async function getCurrentUserId(): Promise<string | null> {
 function rowToRecord(row: FeasibilityDbRow): StoredFeasibilityRecord {
   return {
     id: row.id,
-    study: {
+    study: normalizeFeasibilityStudy({
       ...row.data,
       id: row.id,
       name: row.name || row.data.name,
-      linkedInspectionId: row.linked_inspection_id ?? row.data.linkedInspectionId ?? null,
-    },
+      linkedInspectionId: row.linked_inspection_id ?? row.data.linkedInspectionId ?? row.data.inspectionId ?? null,
+    }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -275,7 +277,7 @@ export async function deleteFeasibility(id: string): Promise<StorageResult<void>
   return { data: undefined, storageMode: "cloud" };
 }
 
-type InspectionDbRow = {
+export type InspectionDbRow = {
   id: string;
   status: string;
   form_values: Record<string, unknown> | null;
@@ -284,7 +286,11 @@ type InspectionDbRow = {
     sales?: unknown[];
     landSales?: unknown[];
     leaseEvidence?: unknown[];
-    reportMeta?: Record<string, unknown>;
+    reportMeta?: {
+      ciLandSales?: unknown[];
+      ciLeaseComps?: unknown[];
+      [key: string]: unknown;
+    };
   } | null;
 };
 
@@ -303,7 +309,6 @@ export async function listExistingInspections(): Promise<ExistingInspectionOptio
     .order("updated_at", { ascending: false });
 
   if (error) {
-    // Fallback if report_extras column is missing in an older schema.
     const fallback = await supabase
       .from("inspections")
       .select("id, status, form_values, updated_at")
@@ -315,8 +320,20 @@ export async function listExistingInspections(): Promise<ExistingInspectionOptio
   return ((data ?? []) as InspectionDbRow[]).map(mapInspectionRow);
 }
 
-function mapInspectionRow(row: InspectionDbRow): ExistingInspectionOption {
+/**
+ * Maps a Supabase inspection row into a picker option and evidence snapshot.
+ * Reads commercial/industrial land sales and lease comparables from
+ * `report_extras.reportMeta.ciLandSales` / `ciLeaseComps`, falling back to legacy
+ * `report_extras.landSales` / `leaseEvidence` keys when present.
+ */
+export function mapInspectionRow(row: InspectionDbRow): ExistingInspectionOption {
   const extras = row.report_extras ?? undefined;
+  const meta = extras?.reportMeta;
+  const ciLandSales = Array.isArray(meta?.ciLandSales) ? meta.ciLandSales : null;
+  const ciLeaseComps = Array.isArray(meta?.ciLeaseComps) ? meta.ciLeaseComps : null;
+  const legacyLandSales = Array.isArray(extras?.landSales) ? extras.landSales : null;
+  const legacyLeaseEvidence = Array.isArray(extras?.leaseEvidence) ? extras.leaseEvidence : null;
+
   const source: InspectionSourceRecord = {
     id: row.id,
     inspectionId: row.id,
@@ -324,8 +341,8 @@ function mapInspectionRow(row: InspectionDbRow): ExistingInspectionOption {
     updatedAt: row.updated_at,
     values: row.form_values ?? {},
     sales: Array.isArray(extras?.sales) ? extras.sales : null,
-    landSales: Array.isArray(extras?.landSales) ? extras.landSales : null,
-    leaseEvidence: Array.isArray(extras?.leaseEvidence) ? extras.leaseEvidence : null,
+    landSales: ciLandSales && ciLandSales.length > 0 ? ciLandSales : (legacyLandSales ?? ciLandSales),
+    leaseEvidence: ciLeaseComps && ciLeaseComps.length > 0 ? ciLeaseComps : (legacyLeaseEvidence ?? ciLeaseComps),
   };
   return {
     pickerItem: toInspectionPickerItem(source),
