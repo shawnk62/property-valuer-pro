@@ -7,6 +7,13 @@ import {
   type EditLockInfo,
 } from "@/lib/inspection/editLock";
 import { copyReportPhoto } from "@/lib/report/photo-storage";
+import {
+  mergeNarrativeOnSave,
+  readCloudSync,
+  type CloudNarrativeSync,
+  type FieldTimes,
+  type NarrativeConflict,
+} from "@/lib/report/narrativeSync";
 import { supabase } from "@/lib/supabase";
 
 /**
@@ -43,6 +50,24 @@ export type ReportExtras = {
   }>;
   sales?: unknown[];
   reportMeta?: Record<string, string>;
+  /** Per-field narrative edit times and revision, used so newer edits win. */
+  narrativeSync?: CloudNarrativeSync;
+};
+
+/** Sync context sent with a report save. Not stored as-is. */
+export type ReportSaveSync = {
+  fields?: FieldTimes | undefined;
+  baseRev?: number | null;
+  base?: Record<string, string> | null;
+  salesAt?: number;
+  salesPending?: boolean;
+};
+
+export type ReportSaveResult = {
+  extras: ReportExtras;
+  conflicts: NarrativeConflict[];
+  keptStored: boolean;
+  rev: number;
 };
 
 function rowToRecord(row: DbRow): InspectionRecord {
@@ -546,54 +571,154 @@ async save(id: string, values: InspectionValues): Promise<void> {
     return extras ?? null;
   },
 
-  async saveReportExtras(id: string, extras: ReportExtras): Promise<void> {
+  async getReportExtrasWithVersion(
+    id: string,
+  ): Promise<{ extras: ReportExtras | null; updatedAt: string | null }> {
+    const { data, error } = await supabase
+      .from("inspections")
+      .select("report_extras, updated_at")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw error;
+    const row = data as { report_extras?: ReportExtras | null; updated_at?: string | null } | null;
+    return { extras: row?.report_extras ?? null, updatedAt: row?.updated_at ?? null };
+  },
+
+  async saveReportExtras(
+    id: string,
+    extras: ReportExtras,
+    sync?: ReportSaveSync,
+  ): Promise<ReportSaveResult | void> {
     if (!extras || typeof extras !== "object") return;
     await ensureFreshSession();
     // Preserve top-level sections omitted by partial callers (e.g. photo-only updates),
     // while honouring intentional clears/deletes for every section explicitly passed.
-    const needsMerge =
-      extras.narrative === undefined ||
-      extras.photos === undefined ||
-      extras.sales === undefined ||
-      extras.reportMeta === undefined;
-    const stored = needsMerge ? (await this.getReportExtras(id)) ?? {} : {};
-    const definedExtras: ReportExtras = {};
-    if (extras.narrative !== undefined) definedExtras.narrative = extras.narrative;
-    if (extras.photos !== undefined) definedExtras.photos = extras.photos;
-    if (extras.sales !== undefined) definedExtras.sales = extras.sales;
-    if (extras.reportMeta !== undefined) definedExtras.reportMeta = extras.reportMeta;
-    const next = sanitizeJsonValue<ReportExtras>({ ...stored, ...definedExtras });
+    // The stored row is always read so narrative text can be merged per field by edit time.
+    let lastConflicts: NarrativeConflict[] = [];
+    let keptStored = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { extras: storedRaw, updatedAt } = await this.getReportExtrasWithVersion(id);
+      const stored: ReportExtras = storedRaw ?? {};
+      const needsMerge =
+        extras.narrative === undefined ||
+        extras.photos === undefined ||
+        extras.sales === undefined ||
+        extras.reportMeta === undefined;
+      const definedExtras: ReportExtras = {};
+      if (extras.narrative !== undefined) definedExtras.narrative = extras.narrative;
+      if (extras.photos !== undefined) definedExtras.photos = extras.photos;
+      if (extras.sales !== undefined) definedExtras.sales = extras.sales;
+      if (extras.reportMeta !== undefined) definedExtras.reportMeta = extras.reportMeta;
+      const baseStored = needsMerge || extras.narrative !== undefined ? stored : {};
+      const next: ReportExtras = { ...baseStored, ...definedExtras };
 
-    const { data, error } = await supabase
-      .from("inspections")
-      .update({
-        report_extras: next,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .select("id")
-      .maybeSingle();
-    if (error) {
-      const msg = error.message || "Failed to save report draft";
-      if (/jwt|expired|session|not authorized|401|403/i.test(msg)) {
-        throw new Error("Session expired. Sign in again on this device, then save.");
+      const storedSync = readCloudSync(stored);
+      lastConflicts = [];
+      keptStored = false;
+      let narrativeChanged = false;
+
+      if (extras.narrative !== undefined) {
+        const storedNarrative = (stored.narrative ?? undefined) as Record<string, string> | undefined;
+        const merged = mergeNarrativeOnSave({
+          stored: storedNarrative,
+          incoming: extras.narrative,
+          storedSync,
+          incomingSync: sync
+            ? { fields: sync.fields, baseRev: sync.baseRev ?? null, base: sync.base ?? null }
+            : extras.narrativeSync
+              ? { fields: extras.narrativeSync.fields, baseRev: null, base: null }
+              : null,
+        });
+        next.narrative = merged.narrative;
+        lastConflicts = merged.conflicts;
+        keptStored = merged.keptStored;
+        const before = storedNarrative ?? {};
+        narrativeChanged =
+          Object.keys({ ...before, ...merged.narrative }).some(
+            (k) => String(before[k] ?? "") !== String(merged.narrative[k] ?? ""),
+          ) || !storedNarrative;
+        const rev = (storedSync?.rev ?? 0) + (narrativeChanged ? 1 : 0);
+        next.narrativeSync = {
+          ...(storedSync ?? { rev: 0, fields: {} }),
+          rev,
+          fields: merged.fields,
+          ...(narrativeChanged ? { prev: { ...before } } : storedSync?.prev ? { prev: storedSync.prev } : {}),
+        };
+      } else if (storedSync) {
+        next.narrativeSync = storedSync;
       }
-      if (/network|fetch|Failed to fetch|timeout/i.test(msg)) {
-        throw new Error("Network error while saving the report. Check the hotspot and try Save again.");
+
+      // Sales: a stale copy must not bring back sales deleted elsewhere, and a
+      // deliberate delete-all must stick. Only a newer local sales edit replaces the list.
+      if (extras.sales !== undefined) {
+        const storedSales = Array.isArray(stored.sales) ? stored.sales : null;
+        const incomingSales = Array.isArray(extras.sales) ? extras.sales : [];
+        const salesRev = storedSync?.salesRev;
+        const staleSales =
+          sync !== undefined &&
+          storedSales !== null &&
+          salesRev !== undefined &&
+          sync.salesAt !== undefined &&
+          sync.salesPending !== true &&
+          sync.salesAt < salesRev &&
+          JSON.stringify(storedSales) !== JSON.stringify(incomingSales);
+        if (staleSales) next.sales = storedSales!;
+        const salesChanged =
+          storedSales === null || JSON.stringify(storedSales) !== JSON.stringify(next.sales);
+        const syncOut: CloudNarrativeSync = next.narrativeSync ?? storedSync ?? { rev: 0, fields: {} };
+        next.narrativeSync = {
+          ...syncOut,
+          salesRev: salesChanged ? Date.now() : (syncOut.salesRev ?? Date.now()),
+          salesPresent: Array.isArray(next.sales) ? next.sales.length > 0 : syncOut.salesPresent,
+        };
+      } else if (!next.narrativeSync && storedSync) {
+        next.narrativeSync = storedSync;
       }
-      if (/too large|payload|value too long|json/i.test(msg)) {
-        throw new Error(
-          "Report draft is too large to sync (often large photo data). Use cloud photo upload, or remove data-URL map/photos and save again.",
-        );
+
+      const clean = sanitizeJsonValue<ReportExtras>(next);
+      let query = supabase
+        .from("inspections")
+        .update({
+          report_extras: clean,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id);
+      // Compare-and-set: only write if nobody saved this row since it was read.
+      query = updatedAt ? query.eq("updated_at", updatedAt) : query.is("updated_at", null);
+      const { data, error } = await query.select("id").maybeSingle();
+      if (error) {
+        const msg = error.message || "Failed to save report draft";
+        if (/jwt|expired|session|not authorized|401|403/i.test(msg)) {
+          throw new Error("Session expired. Sign in again on this device, then save.");
+        }
+        if (/network|fetch|Failed to fetch|timeout/i.test(msg)) {
+          throw new Error("Network error while saving the report. Check the hotspot and try Save again.");
+        }
+        if (/too large|payload|value too long|json/i.test(msg)) {
+          throw new Error(
+            "Report draft is too large to sync (often large photo data). Use cloud photo upload, or remove data-URL map/photos and save again.",
+          );
+        }
+        throw error;
       }
-      throw error;
+      if (data) {
+        emit();
+        return {
+          extras: clean,
+          conflicts: lastConflicts,
+          keptStored,
+          rev: clean.narrativeSync?.rev ?? 0,
+        };
+      }
+      // Either the row changed underneath us (retry with a fresh read) or it is missing.
+      const again = await this.getReportExtrasWithVersion(id).catch(() => null);
+      if (again && again.updatedAt === updatedAt) {
+        break;
+      }
     }
-    if (!data) {
-      throw new Error(
-        "Report draft was not saved (inspection not found or blocked by permissions). Please sign in again and retry.",
-      );
-    }
-    emit();
+    throw new Error(
+      "Report draft was not saved (inspection not found or blocked by permissions). Please sign in again and retry.",
+    );
   },
 
   /**

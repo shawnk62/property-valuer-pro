@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { PausedTextarea } from "@/components/report/PausedTextarea";
+import { useFlushPendingText } from "@/lib/report/pendingText";
 import {
   buildFourPartHighestBestUse,
   buildPurposeAndReliance,
@@ -2465,8 +2466,14 @@ function NarrativeField({
     commitRef.current(next);
   }
 
+  useFlushPendingText(
+    () => commit(latest.current),
+    () => timer.current !== null,
+  );
+
   return (
     <textarea
+      data-narrative-key={narrativeKey}
       value={text}
       rows={rows}
       onFocus={() => {

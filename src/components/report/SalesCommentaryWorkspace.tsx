@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useFlushPendingText } from "@/lib/report/pendingText";
 import type { ReportDraftController } from "@/hooks/useReportDraft";
 import {
   adjustmentFeaturesForProperty,
@@ -158,6 +159,11 @@ function Editor({
     timer.current = null;
     onChangeRef.current(next);
   }
+
+  useFlushPendingText(
+    () => commit(latest.current),
+    () => timer.current !== null,
+  );
 
   return (
     <label className="flex min-h-[16rem] flex-1 flex-col gap-1">

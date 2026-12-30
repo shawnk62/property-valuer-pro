@@ -13,6 +13,18 @@ import type {
 } from "@/lib/report/types";
 import { resolveValuerProfile } from "@/lib/report/valuerProfiles";
 import { objectUrlFromPhotoBlob } from "@/lib/report/photo-idb";
+import { toast } from "sonner";
+import {
+  keepNarrativeConflicts,
+  loadLocalSync,
+  mergeNarrativeOnLoad,
+  readCloudSync,
+  saveLocalSync,
+  stampChangedFields,
+  type FieldTimes,
+  type LocalNarrativeSync,
+} from "@/lib/report/narrativeSync";
+import { flushPendingText } from "@/lib/report/pendingText";
 
 /**
  * Report draft: subject values from Supabase inspection;
@@ -422,6 +434,14 @@ export function useReportDraft(
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingInitialSyncRef = useRef<ReportDraft | null>(null);
   const draftRef = useRef(draft);
+  const syncRef = useRef<LocalNarrativeSync>({
+    fields: {},
+    baseRev: null,
+    base: null,
+    pending: false,
+  });
+  const lastNarrativeRef = useRef<Record<string, string> | null>(null);
+  const lastSalesRef = useRef<string | null>(null);
   // Do not assign draftRef.current = draft here. A render can still hold the
   // previous state and would wipe a comment just written to the ref. Setters
   // and hydration own the ref; Save reads it.
@@ -458,18 +478,29 @@ export function useReportDraft(
         const localPhotos = local?.photos ?? [];
         const photos = mergePhotos(cloudPhotos, localPhotos);
 
-        // Per-key merge: keep any non-empty text from cloud or local (never wipe a reopened report)
-        const cloudNarrative = normalizeNarrative(cloud?.narrative as ReportNarrative | undefined);
-        const localNarrative = normalizeNarrative(local?.narrative);
-        const backupNarrative = normalizeNarrative(loadNarrativeBackup(inspectionId));
-        const narrative: ReportNarrative = emptyNarrative();
-        for (const key of Object.keys(narrative) as (keyof ReportNarrative)[]) {
-          const c = cloudNarrative[key]?.trim() ?? "";
-          const l = localNarrative[key]?.trim() ?? "";
-          const b = backupNarrative[key]?.trim() ?? "";
-          narrative[key] = c || l || b;
-        }
+        // Per-key merge: the newer edit wins, judged by per-field edit times.
+        // Text that loses a real conflict is kept in the conflict store.
+        const cloudSync = readCloudSync(cloud);
+        const localSync = loadLocalSync(inspectionId);
+        const mergedNarrative = mergeNarrativeOnLoad({
+          cloud: cloud?.narrative as Record<string, unknown> | undefined,
+          local: local?.narrative as Record<string, unknown> | undefined,
+          backup: loadNarrativeBackup(inspectionId) as Record<string, unknown> | null,
+          cloudSync,
+          localSync,
+          keys: Object.keys(emptyNarrative()),
+        });
+        const narrative: ReportNarrative = normalizeNarrative(
+          mergedNarrative.narrative as Partial<ReportNarrative>,
+        );
         rememberNarrative(inspectionId, narrative);
+        keepNarrativeConflicts(inspectionId, mergedNarrative.conflicts);
+        if (mergedNarrative.conflicts.length > 0 && !readOnly) {
+          toast.message(
+            "Some report text was edited in two places. The newer version is shown, and the other version was kept on this device.",
+          );
+        }
+        const loadedFields: FieldTimes = mergedNarrative.fields;
 
         const storedMeta =
           (cloud?.reportMeta as ReportMeta | undefined) ||
@@ -513,8 +544,21 @@ export function useReportDraft(
                 : c,
             );
           }
-          for (const l of localSales) {
-            if (!used.has(l.id)) sales.push(l);
+          // Local-only sales are kept only when this device has unsynced sales edits;
+          // otherwise they were deleted elsewhere and must not reappear.
+          if (!localSync || localSync.salesPending) {
+            for (const l of localSales) {
+              if (!used.has(l.id)) sales.push(l);
+            }
+          }
+        } else if (cloud && Array.isArray(cloud.sales)) {
+          // The cloud holds a sales list, even an empty one after a deliberate delete-all.
+          // Use it unless this device has newer sales edits that have not reached the cloud.
+          if (!cloudSales?.length) {
+            sales =
+              localSales?.length && (!localSync || localSync.salesPending) ? localSales : [];
+          } else {
+            sales = localSync?.salesPending && localSales ? localSales : cloudSales;
           }
         } else {
           sales = cloudSales?.length ? cloudSales : localSales || [];
@@ -574,7 +618,21 @@ export function useReportDraft(
         setLoaded(true);
         hydrated.current = true;
         setDirty(false);
-        if (syncedOnLoad.changed) {
+        lastNarrativeRef.current = { ...hydratedDraft.narrative };
+        lastSalesRef.current = JSON.stringify(hydratedDraft.sales ?? []);
+        const cloudRev = cloudSync?.rev ?? null;
+        syncRef.current = {
+          fields: loadedFields,
+          baseRev: cloudRev,
+          base: cloud?.narrative
+            ? { ...(cloud.narrative as Record<string, string>) }
+            : null,
+          pending: mergedNarrative.pushLocal,
+          salesAt: localSync?.salesAt ?? cloudSync?.salesRev,
+          salesPending: localSync?.salesPending === true,
+        };
+        saveLocalSync(inspectionId, syncRef.current);
+        if (syncedOnLoad.changed || (mergedNarrative.pushLocal && !readOnly)) {
           pendingInitialSyncRef.current = hydratedDraft;
         }
       } catch (err: unknown) {
@@ -589,8 +647,35 @@ export function useReportDraft(
     };
   }, [inspectionId]);
 
+  /** Record edit times for narrative fields (and sales) changed since the last write. */
+  const noteLocalEdits = useCallback((d: ReportDraft) => {
+    const now = Date.now();
+    const sync = syncRef.current;
+    let next = sync;
+    if (lastNarrativeRef.current) {
+      const stamped = stampChangedFields(
+        lastNarrativeRef.current,
+        d.narrative as unknown as Record<string, unknown>,
+        sync.fields,
+        now,
+      );
+      if (stamped.changed.length > 0) next = { ...next, fields: stamped.times, pending: true };
+    }
+    lastNarrativeRef.current = { ...d.narrative };
+    const salesJson = JSON.stringify(d.sales ?? []);
+    if (lastSalesRef.current !== null && salesJson !== lastSalesRef.current) {
+      next = { ...next, salesAt: now, salesPending: true };
+    }
+    lastSalesRef.current = salesJson;
+    if (next !== sync) {
+      syncRef.current = next;
+      saveLocalSync(d.inspectionId, next);
+    }
+  }, []);
+
   const persistCloud = useCallback(async (d: ReportDraft) => {
     if (!d || !d.inspectionId) return;
+    noteLocalEdits(d);
     writeLocalCache(d);
     rememberNarrative(d.inspectionId, d.narrative);
     if (readOnly || !hydrated.current) {
@@ -599,17 +684,64 @@ export function useReportDraft(
     }
     try {
       const payload = toCloudExtras(d);
-      await inspectionStore.saveReportExtras(d.inspectionId, payload);
+      const sent = syncRef.current;
+      const result = await inspectionStore.saveReportExtras(d.inspectionId, payload, {
+        fields: sent.fields,
+        baseRev: sent.baseRev,
+        base: sent.base,
+        ...(sent.salesAt !== undefined ? { salesAt: sent.salesAt } : {}),
+        salesPending: sent.salesPending === true,
+      });
+      if (result) {
+        const savedNarrative = (result.extras.narrative ?? {}) as Record<string, string>;
+        const editedDuringSave = syncRef.current !== sent && syncRef.current.pending;
+        syncRef.current = {
+          ...syncRef.current,
+          fields: { ...(result.extras.narrativeSync?.fields ?? sent.fields) },
+          baseRev: result.rev,
+          base: { ...savedNarrative },
+          pending: editedDuringSave ? syncRef.current.pending : false,
+          salesAt: result.extras.narrativeSync?.salesRev ?? sent.salesAt,
+          salesPending: syncRef.current.salesPending === true && syncRef.current !== sent,
+        };
+        saveLocalSync(d.inspectionId, syncRef.current);
+        if (result.conflicts.length > 0) {
+          keepNarrativeConflicts(d.inspectionId, result.conflicts);
+        }
+        // Adopt newer cloud text for fields this save did not win, unless typed since.
+        const current = draftRef.current;
+        if (current.inspectionId === d.inspectionId && !editedDuringSave) {
+          const patch: Partial<ReportNarrative> = {};
+          for (const key of Object.keys(current.narrative) as (keyof ReportNarrative)[]) {
+            const saved = savedNarrative[key];
+            if (typeof saved === "string" && saved !== current.narrative[key]) patch[key] = saved;
+          }
+          if (Object.keys(patch).length > 0) {
+            const next = { ...current, narrative: { ...current.narrative, ...patch } };
+            draftRef.current = next;
+            lastNarrativeRef.current = { ...next.narrative };
+            setDraft(next);
+            writeLocalCache(next);
+            rememberNarrative(d.inspectionId, next.narrative);
+          }
+        }
+        if (result.keptStored && result.conflicts.length > 0) {
+          toast.message(
+            "Newer report text saved elsewhere was kept. The version from this save was kept on this device.",
+          );
+        }
+      }
       setSavedAt(new Date().toLocaleTimeString("en-AU", { hour12: false }));
       setDirty(false);
     } catch (err: unknown) {
       console.error("report_extras save failed", err);
       throw err;
     }
-  }, [readOnly]);
+  }, [readOnly, noteLocalEdits]);
 
   const scheduleCloudSave = useCallback(
     (d: ReportDraft) => {
+      noteLocalEdits(d);
       writeLocalCache(d);
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => {
@@ -618,7 +750,7 @@ export function useReportDraft(
         });
       }, 900);
     },
-    [persistCloud],
+    [persistCloud, noteLocalEdits],
   );
 
   useEffect(() => {
@@ -631,6 +763,8 @@ export function useReportDraft(
   // iPad / hotspot: flush when backgrounded or when connectivity returns
   useEffect(() => {
     const flush = () => {
+      // Commit text still held in a typing buffer before writing the draft.
+      flushPendingText();
       if (saveTimer.current) {
         clearTimeout(saveTimer.current);
         saveTimer.current = null;
@@ -652,6 +786,8 @@ export function useReportDraft(
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("online", flush);
+      // Leaving the report screen: keep any buffered typing.
+      flush();
     };
   }, [persistCloud]);
 
@@ -816,6 +952,7 @@ export function useReportDraft(
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
+    flushPendingText();
     // The box holds the text. Take it from the box. If the same field is in
     // two places, keep the one that has text.
     if (typeof document !== "undefined") {
