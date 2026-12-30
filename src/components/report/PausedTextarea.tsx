@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useFlushPendingText } from "@/lib/report/pendingText";
 
 /**
  * Keeps keystrokes in the field. The report updates after a short pause or when
@@ -37,6 +38,11 @@ export function PausedTextarea({
     timer.current = null;
     commitRef.current(next);
   }
+
+  useFlushPendingText(
+    () => commit(latest.current),
+    () => timer.current !== null,
+  );
 
   return (
     <textarea
@@ -95,6 +101,11 @@ export function PausedInput({
     timer.current = null;
     commitRef.current(next);
   }
+
+  useFlushPendingText(
+    () => commit(latest.current),
+    () => timer.current !== null,
+  );
 
   return (
     <input

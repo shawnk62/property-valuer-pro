@@ -1,50 +1,25 @@
 import type { ComparableSale } from "./types";
 
-const STOP = new Set([
-  "a", "an", "the", "and", "or", "of", "to", "for", "in", "on", "at", "by",
-  "from", "with", "this", "that", "was", "were", "is", "are", "be", "as",
-  "it", "its", "about", "between", "now", "used",
-]);
-
-function words(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !STOP.has(w));
-}
-
-function sourceNoteBlobs(sales: ComparableSale[]): string[] {
-  return sales
-    .flatMap((s) => [s.comments, s.workingNotes])
-    .map((t) => (t ?? "").trim())
-    .filter(Boolean);
-}
-
-function fromSourceNotes(sentence: string, blobs: string[]): boolean {
-  const sentenceWords = words(sentence);
-  if (sentenceWords.length < 6) return false;
-  const noteWords = new Set(blobs.flatMap(words));
-  if (noteWords.size === 0) return false;
-  const hits = sentenceWords.filter((w) => noteWords.has(w)).length;
-  return hits / sentenceWords.length >= 0.7;
-}
+/** A line the valuer explicitly marked as an internal note, e.g. "Source note: ..." or "[Working note] ...". */
+const MARKED_NOTE = /^\s*(?:\[\s*(?:source|working)\s+notes?\s*\]|(?:source|working)\s+notes?\s*:)/i;
 
 /**
  * Source notes and working notes are internal. They must not appear on a
- * printed Shawn report, including by paraphrase of a stored note.
+ * printed Shawn report.
+ *
+ * Only lines explicitly marked as a source or working note are removed. Text the
+ * valuer typed is never dropped because it shares words with a stored note.
+ * When no line is marked, the text is returned unchanged.
  */
-export function withoutSourceNotes(text: string, sales: ComparableSale[]): string {
-  const blobs = sourceNoteBlobs(sales);
-  if (!text.trim() || blobs.length === 0) return text;
+export function withoutSourceNotes(text: string, _sales: ComparableSale[]): string {
+  if (!text || !text.split("\n").some((line) => MARKED_NOTE.test(line))) return text;
   const kept = text
     .split(/\n{2,}/)
     .map((paragraph) =>
       paragraph
-        .split(/(?<=[.!?])\s+/)
-        .filter((sentence) => !fromSourceNotes(sentence, blobs))
-        .join(" ")
-        .replace(/[ \t]{2,}/g, " ")
+        .split("\n")
+        .filter((line) => !MARKED_NOTE.test(line))
+        .join("\n")
         .trim(),
     )
     .filter(Boolean);
